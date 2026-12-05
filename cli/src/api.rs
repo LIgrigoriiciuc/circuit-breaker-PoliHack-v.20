@@ -1,0 +1,133 @@
+//! Calls to the server. Shapes follow the API contract in CLAUDE.md.
+
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+pub type Result<T> = std::result::Result<T, String>;
+
+#[derive(Deserialize)]
+pub struct State {
+    pub outside_temp_c: f64,
+    pub defense_enabled: bool,
+    pub coordinator_online: bool,
+    pub budget: Budget,
+    pub stores: Vec<Store>,
+}
+
+#[derive(Deserialize)]
+pub struct Budget {
+    pub kw_at_risk: f64,
+    pub kw_limit: f64,
+    pub daily_used: f64,
+    pub daily_limit: f64,
+}
+
+#[derive(Deserialize)]
+pub struct Store {
+    pub id: u32,
+    pub name: String,
+    pub kw: f64,
+    pub temp_c: f64,
+    pub setpoint_c: f64,
+    pub compressor_kw: f64,
+    pub defrost: bool,
+    pub status: String,
+    pub lease_kw: f64,
+    pub hard_cap_kw: f64,
+}
+
+#[derive(Deserialize)]
+pub struct Event {
+    pub id: u64,
+    pub ts: String,
+    pub kind: String,
+    pub actor: String,
+    pub store_id: Option<u32>,
+    pub reason: String,
+    pub detail: String,
+}
+
+#[derive(Deserialize)]
+pub struct CommandResponse {
+    pub decision: String,
+    pub reason: String,
+}
+
+pub struct Client {
+    base: String,
+    http: reqwest::blocking::Client,
+}
+
+impl Client {
+    pub fn new(server: &str) -> Result<Self> {
+        let http = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .no_proxy()
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Client {
+            base: server.trim_end_matches('/').to_string(),
+            http,
+        })
+    }
+
+    pub fn state(&self) -> Result<State> {
+        self.send(self.http.get(self.url("/api/state")))
+    }
+
+    pub fn events(&self) -> Result<Vec<Event>> {
+        self.send(self.http.get(self.url("/api/events")))
+    }
+
+    pub fn defrost_as_stolen_ion(&self, store_id: u32) -> Result<CommandResponse> {
+        self.post(
+            "/api/command",
+            &json!({
+                "actor": "contractor_ion",
+                "actor_type": "human",
+                "token": "tok-ion",
+                "store_id": store_id,
+                "field": "defrost",
+                "value": true,
+            }),
+        )
+    }
+
+    pub fn set_defense(&self, enabled: bool) -> Result<()> {
+        self.post::<Value>("/api/admin/defense", &json!({ "enabled": enabled }))?;
+        Ok(())
+    }
+
+    pub fn reset(&self) -> Result<()> {
+        self.post::<Value>("/api/admin/reset", &json!({}))?;
+        Ok(())
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    fn post<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T> {
+        self.send(self.http.post(self.url(path)).json(body))
+    }
+
+    fn send<T: DeserializeOwned>(&self, request: reqwest::blocking::RequestBuilder) -> Result<T> {
+        let response = request.send().map_err(|e| {
+            if e.is_connect() {
+                format!(
+                    "cannot reach the server at {}. Is `cargo run -p server` running?",
+                    self.base
+                )
+            } else {
+                e.to_string()
+            }
+        })?;
+        response
+            .error_for_status()
+            .and_then(|r| r.json())
+            .map_err(|e| e.to_string())
+    }
+}
