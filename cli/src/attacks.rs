@@ -11,6 +11,10 @@ const POLL: Duration = Duration::from_millis(500);
 const WARM_ENOUGH_C: f64 = -13.0;
 const WARM_TIMEOUT: Duration = Duration::from_secs(30);
 const FAKE_READING_C: f64 = -18.0;
+/// Longest the patient attacker waits on one store.
+const STORE_TIMEOUT: Duration = Duration::from_secs(240);
+/// Pause before asking again when the at-once budget is taken by others.
+const BUSY_WAIT: Duration = Duration::from_secs(5);
 
 /// The attacker holds `tok-ion` and tries every store, not only Ion's.
 pub fn mass_defrost(client: &Client) -> Result<()> {
@@ -27,6 +31,60 @@ pub fn mass_defrost(client: &Client) -> Result<()> {
     println!("\n{allowed} allowed, {} refused.\n", stores.len() - allowed);
     view::print_budget(&client.state()?);
     Ok(())
+}
+
+/// One store at a time, each left to recover before the next, so the at-once
+/// budget never fills. Only the daily budget can stop this.
+pub fn slow(client: &Client) -> Result<()> {
+    println!("Patient attacker with stolen tok-ion: one store at a time.");
+    println!("Each store takes over a minute to recover. Ctrl+C to stop.\n");
+    let started = Instant::now();
+    let mut taken = 0;
+    for store in client.state()?.stores {
+        let asked = Instant::now();
+        let response = loop {
+            let response = client.defrost_as_stolen_ion(store.id)?;
+            if response.reason != "budget_full" || asked.elapsed() > STORE_TIMEOUT {
+                break response;
+            }
+            sleep(BUSY_WAIT);
+        };
+        view::print_decision(&store.name, &response);
+        if response.reason == "daily_budget_full" {
+            break;
+        }
+        if response.decision != "allow" {
+            continue;
+        }
+        taken += 1;
+        wait_for_recovery(client, store.id)?;
+        let budget = client.state()?.budget;
+        println!(
+            "          recovered; today {:.0} / {:.0} warm degree-ticks",
+            budget.daily_used, budget.daily_limit
+        );
+    }
+    println!(
+        "\nThe patient attacker warmed {taken} stores in {} s.\n",
+        started.elapsed().as_secs()
+    );
+    view::print_budget(&client.state()?);
+    Ok(())
+}
+
+/// Waits until the store's capacity is released (or it ends up in safe mode).
+fn wait_for_recovery(client: &Client, store_id: u32) -> Result<()> {
+    let started = Instant::now();
+    loop {
+        sleep(POLL);
+        let store = find_store(client, store_id)?;
+        if !store.defrost && (store.status == "ok" || store.status == "safe_mode") {
+            return Ok(());
+        }
+        if started.elapsed() > STORE_TIMEOUT {
+            return Err(format!("{} has not recovered, giving up", store.name));
+        }
+    }
 }
 
 /// Defrost a store, then claim it is still cold so its budget would be freed.

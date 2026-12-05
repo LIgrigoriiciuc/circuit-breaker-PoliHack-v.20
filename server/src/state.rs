@@ -1,10 +1,11 @@
 //! Everything the server knows, held in memory.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::approvals::Approval;
 use crate::coordinator::{self, LEASE_TICKS};
 use crate::honeypot::Honeypot;
 use crate::normal::NormalOps;
@@ -28,8 +29,10 @@ const DEFAULT_KW_LIMIT: f64 = 100.0;
 /// Every other gate has a hard cap of 0.
 const LEASED_STORE_IDS: [u32; 4] = [2, 6, 14, 18];
 const LEASED_HARD_CAP_KW: f64 = 25.0;
-/// Owner-set "per day" limit, in warm degree-ticks.
-const DEFAULT_DAILY_LIMIT: f64 = 400.0;
+/// Owner-set "per day" limit, in warm degree-ticks: about five full defrosts.
+const DEFAULT_DAILY_LIMIT: f64 = 6000.0;
+/// Length of the demo "day" that the daily count looks back over: 10 minutes.
+pub const DAY_TICKS: usize = 1200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,6 +86,17 @@ pub struct Store {
     /// nothing this sensor says can release capacity.
     #[serde(skip)]
     pub sensor_distrusted: bool,
+    /// Set while the store is part of an approved maintenance window.
+    #[serde(skip)]
+    pub window: Option<Window>,
+}
+
+/// An owner-approved maintenance window on one store (see approvals.rs).
+#[derive(Debug, Clone)]
+pub struct Window {
+    /// Who asked for it; others can't make risky changes here meanwhile.
+    pub actor: String,
+    pub expires_tick: u64,
 }
 
 /// What the coordinator has observed about a store (see coordinator.rs).
@@ -124,6 +138,9 @@ pub enum EventKind {
     InconsistentReading,
     SafeMode,
     LeaseRefused,
+    ApprovalRequested,
+    Approved,
+    Denied,
     HoneypotLogin,
     ScopeViolation,
     HoneypotChange,
@@ -154,8 +171,10 @@ pub struct AppState {
     pub coordinator_online: bool,
     pub budget: Budget,
     pub stores: Vec<Store>,
-    /// Always empty until approvals are built (step 9).
-    pub pending_approvals: Vec<serde_json::Value>,
+    /// Requests waiting for the owner.
+    pub pending_approvals: Vec<Approval>,
+    /// Like event ids, approval ids survive a reset.
+    next_approval_id: u64,
     /// Audit log, ids ascending.
     pub events: Vec<Event>,
     /// Survives a reset, so ids are never reused.
@@ -167,6 +186,8 @@ pub struct AppState {
     pub honeypot: Honeypot,
     /// Simulation ticks since start or reset.
     pub tick: u64,
+    /// Warm degree-ticks of each of the last `DAY_TICKS` ticks.
+    recent_damage: VecDeque<f64>,
 }
 
 impl AppState {
@@ -194,10 +215,12 @@ impl AppState {
             pending_approvals: Vec::new(),
             events: Vec::new(),
             next_event_id: 1,
+            next_approval_id: 1,
             revoked_actors: HashSet::new(),
             normal: NormalOps::default(),
             honeypot: Honeypot::default(),
             tick: 0,
+            recent_damage: VecDeque::with_capacity(DAY_TICKS + 1),
         }
     }
 
@@ -280,15 +303,29 @@ impl AppState {
     /// Back to a fresh, healthy fleet with the defense on and an empty log.
     pub fn reset(&mut self) -> u64 {
         let next_event_id = self.next_event_id;
+        let next_approval_id = self.next_approval_id;
         *self = AppState::new();
         self.next_event_id = next_event_id;
+        self.next_approval_id = next_approval_id;
         self.log_admin("reset", "simulation reset")
     }
 
-    /// Disables an actor's token and cancels anything it has waiting for approval.
+    pub fn take_approval_id(&mut self) -> u64 {
+        let id = self.next_approval_id;
+        self.next_approval_id += 1;
+        id
+    }
+
+    /// Disables an actor's token, cancels anything it has waiting for approval
+    /// and ends its maintenance windows.
     pub fn revoke_token(&mut self, actor: &str, actor_type: ActorType, reason: &str) -> u64 {
         self.revoked_actors.insert(actor.to_string());
-        self.pending_approvals.retain(|a| a["actor"] != actor);
+        self.pending_approvals.retain(|a| a.actor != actor);
+        for store in &mut self.stores {
+            if store.window.as_ref().is_some_and(|w| w.actor == actor) {
+                store.window = None;
+            }
+        }
         self.log_event(
             EventKind::TokenRevoked,
             actor,
@@ -299,12 +336,35 @@ impl AppState {
         )
     }
 
+    /// Adds one tick's warm degree-ticks to the rolling day.
+    pub fn record_damage(&mut self, degree_ticks: f64) {
+        self.recent_damage.push_back(degree_ticks);
+        if self.recent_damage.len() > DAY_TICKS {
+            self.recent_damage.pop_front();
+        }
+        // Summed afresh, so float errors can't pile up over a long run.
+        self.budget.daily_used = self.recent_damage.iter().sum();
+    }
+
+    pub fn set_outside_temp(&mut self, celsius: f64) -> u64 {
+        self.outside_temp_c = celsius;
+        self.log_admin(
+            "outside_temp",
+            &format!("outside temperature set to {celsius:.1} °C"),
+        )
+    }
+
     /// Blocks remote changes on the matching stores. Equipment keeps running.
     /// Returns how many weren't in safe mode already.
     pub fn enter_safe_mode(&mut self, matches: impl Fn(&Store) -> bool) -> usize {
         let mut entered = 0;
         for store in &mut self.stores {
-            if store.status != Status::SafeMode && matches(store) {
+            if !matches(store) {
+                continue;
+            }
+            // A store in safe mode gets no extra budget.
+            store.window = None;
+            if store.status != Status::SafeMode {
                 store.status = Status::SafeMode;
                 entered += 1;
             }
@@ -400,6 +460,7 @@ fn new_store(id: u32) -> Store {
         at_risk_kw: 0.0,
         recovery: Recovery::default(),
         sensor_distrusted: false,
+        window: None,
     }
 }
 

@@ -1,7 +1,7 @@
 //! HTTP handlers. Response shapes follow the API contract in CLAUDE.md.
 
 use axum::{
-    extract::{Form, Query, Request, State},
+    extract::{Form, Path, Query, Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tower_http::cors::CorsLayer;
 
+use crate::approvals::{self, Approval};
+use crate::coordinator;
 use crate::gate::{self, Command, CommandResponse};
 use crate::honeypot;
 use crate::state::{Budget, Event, EventKind, SharedState, Store};
@@ -19,10 +21,13 @@ use crate::state::{Budget, Event, EventKind, SharedState, Store};
 /// Cookie that ties a fake change to the fake login before it.
 const SESSION_COOKIE: &str = "ctrl_session";
 
+/// Outside temperatures the simulation accepts.
+const OUTSIDE_TEMP_RANGE_C: std::ops::RangeInclusive<f64> = -40.0..=60.0;
+
 /// Header carrying the owner token on admin requests.
 const TOKEN_HEADER: &str = "x-token";
 
-/// All API routes. Anything added to `admin` requires the owner token.
+/// All API routes. Anything added to `admin` or `approvals` requires the owner token.
 pub fn router(state: SharedState) -> Router {
     let admin = Router::new()
         .route("/defense", post(post_defense))
@@ -30,8 +35,13 @@ pub fn router(state: SharedState) -> Router {
         .route("/coordinator", post(post_coordinator))
         .route("/hacked_coordinator", post(post_hacked_coordinator))
         .route("/spoof", post(post_spoof))
+        .route("/outside_temp", post(post_outside_temp))
         .route("/unlock", post(post_unlock))
         .route("/reset", post(post_reset))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_owner));
+
+    let approvals = Router::new()
+        .route("/{id}", post(post_approval))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_owner));
 
     Router::new()
@@ -39,6 +49,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/command", post(post_command))
         .route("/api/events", get(get_events))
         .nest("/api/admin", admin)
+        .nest("/api/approvals", approvals)
         .route(
             "/honeypot/login",
             get(get_honeypot_login).post(post_honeypot_login),
@@ -68,7 +79,7 @@ async fn require_owner(
         None,
         None,
         "invalid_token",
-        "admin request without the owner token".to_string(),
+        "owner-only request without the owner token".to_string(),
     );
     let body = Json(json!({ "ok": false, "reason": "invalid_token" }));
     (StatusCode::UNAUTHORIZED, body).into_response()
@@ -79,14 +90,23 @@ pub struct StateResponse {
     outside_temp_c: f64,
     defense_enabled: bool,
     coordinator_online: bool,
-    budget: Budget,
+    budget: BudgetView,
     stores: Vec<Store>,
-    pending_approvals: Vec<serde_json::Value>,
+    pending_approvals: Vec<Approval>,
     /// Routine defrosts by the background generator (see normal.rs).
     legit_allowed: u64,
     legit_deferred: u64,
     legit_completed: u64,
     legit_avg_delay_s: f64,
+}
+
+#[derive(Serialize)]
+pub struct BudgetView {
+    #[serde(flatten)]
+    budget: Budget,
+    /// The part of `kw_at_risk` covered by approved maintenance windows,
+    /// and so not counted against `kw_limit`.
+    approved_kw: f64,
 }
 
 /// `GET /api/state`
@@ -111,7 +131,10 @@ pub async fn get_state(State(state): State<SharedState>) -> Json<StateResponse> 
         outside_temp_c: state.outside_temp_c,
         defense_enabled: state.defense_enabled,
         coordinator_online: state.coordinator_online,
-        budget,
+        budget: BudgetView {
+            budget,
+            approved_kw: round1(coordinator::approved_kw(&state)),
+        },
         stores,
         pending_approvals: state.pending_approvals.clone(),
         legit_allowed: state.normal.legit_allowed,
@@ -141,6 +164,26 @@ pub async fn get_events(
     Query(query): Query<EventsQuery>,
 ) -> Json<Vec<Event>> {
     Json(state.lock().unwrap().events_since(query.since).to_vec())
+}
+
+#[derive(Deserialize)]
+pub struct ApprovalRequest {
+    approve: bool,
+}
+
+/// `POST /api/approvals/{id}` (owner only)
+pub async fn post_approval(
+    State(state): State<SharedState>,
+    Path(id): Path<u64>,
+    Json(request): Json<ApprovalRequest>,
+) -> Response {
+    match approvals::resolve(&mut state.lock().unwrap(), id, request.approve) {
+        Some(response) => Json(response).into_response(),
+        None => {
+            let body = Json(json!({ "ok": false, "reason": "unknown_approval" }));
+            (StatusCode::NOT_FOUND, body).into_response()
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -219,6 +262,23 @@ pub async fn post_hacked_coordinator(
 fn unknown_store() -> Response {
     let body = Json(json!({ "ok": false, "reason": "unknown_store" }));
     (StatusCode::NOT_FOUND, body).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct OutsideTempRequest {
+    celsius: f64,
+}
+
+/// `POST /api/admin/outside_temp`
+pub async fn post_outside_temp(
+    State(state): State<SharedState>,
+    Json(request): Json<OutsideTempRequest>,
+) -> Response {
+    if !OUTSIDE_TEMP_RANGE_C.contains(&request.celsius) {
+        let body = Json(json!({ "ok": false, "reason": "invalid_value" }));
+        return (StatusCode::BAD_REQUEST, body).into_response();
+    }
+    AdminResponse::ok(state.lock().unwrap().set_outside_temp(request.celsius)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -342,8 +402,7 @@ mod tests {
         if let Some(token) = token {
             request = request.header("X-Token", token);
         }
-        let body =
-            r#"{"enabled":false,"online":false,"store_id":1,"sensor_temp_c":-18,"lease_kw":500}"#;
+        let body = r#"{"enabled":false,"online":false,"store_id":1,"sensor_temp_c":-18,"lease_kw":500,"celsius":45}"#;
         let request = request.body(Body::from(body)).unwrap();
         router(state.clone())
             .oneshot(request)
@@ -361,6 +420,7 @@ mod tests {
             "coordinator",
             "hacked_coordinator",
             "spoof",
+            "outside_temp",
             "unlock",
             "reset",
         ] {
@@ -374,6 +434,7 @@ mod tests {
         assert!(state.defense_enabled);
         assert!(state.normal.enabled);
         assert!(state.coordinator_online);
+        assert_eq!(state.outside_temp_c, 30.0);
         assert!(state.stores[0].spoof_c.is_none());
         assert!(state.events.iter().all(|e| e.kind == EventKind::Blocked));
     }
@@ -402,11 +463,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn owner_can_change_the_weather_within_reason() {
+        let state = state();
+        let status = admin_post(&state, "/api/admin/outside_temp", Some("tok-owner")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state.lock().unwrap().outside_temp_c, 45.0);
+        for celsius in [-41.0, 61.0] {
+            let response =
+                post_outside_temp(State(state.clone()), Json(OutsideTempRequest { celsius })).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(state.lock().unwrap().outside_temp_c, 45.0);
+    }
+
+    #[tokio::test]
     async fn owner_can_switch_normal_operations_off() {
         let state = state();
         let status = admin_post(&state, "/api/admin/normal", Some("tok-owner")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(!state.lock().unwrap().normal.enabled);
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_answers_approvals() {
+        let state = state();
+        let command: Command = serde_json::from_value(json!({
+            "actor": "contractor_ion", "actor_type": "human", "token": "tok-ion",
+            "store_ids": [1, 2], "field": "defrost", "value": true
+        }))
+        .unwrap();
+        let response = post_command(State(state.clone()), Json(command)).await.0;
+        assert_eq!(response.decision, gate::Decision::NeedsApproval);
+
+        let answer = |path: &'static str, token: &'static str| {
+            let state = state.clone();
+            async move {
+                let request = Request::builder()
+                    .method(Method::POST)
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .header("X-Token", token)
+                    .body(Body::from(r#"{"approve":true}"#))
+                    .unwrap();
+                router(state).oneshot(request).await.unwrap().status()
+            }
+        };
+        let path = "/api/approvals/1";
+        assert_eq!(answer(path, "tok-ion").await, StatusCode::UNAUTHORIZED);
+        assert_eq!(state.lock().unwrap().pending_approvals.len(), 1);
+        assert_eq!(answer(path, "tok-owner").await, StatusCode::OK);
+        assert_eq!(answer(path, "tok-owner").await, StatusCode::NOT_FOUND);
+
+        let json = serde_json::to_value(get_state(State(state)).await.0).unwrap();
+        assert_eq!(json["budget"]["approved_kw"], 22.5);
+        assert_eq!(json["budget"]["kw_at_risk"], 22.5);
+        assert_eq!(json["pending_approvals"], json!([]));
     }
 
     #[tokio::test]

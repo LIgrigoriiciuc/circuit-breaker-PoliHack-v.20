@@ -220,6 +220,8 @@ mod tests {
                 actor_type: ActorType::Human,
                 token: token.into(),
                 store_id,
+                store_ids: Vec::new(),
+                reason: None,
                 field: "defrost".into(),
                 value: json!(true),
                 duration_ticks: None,
