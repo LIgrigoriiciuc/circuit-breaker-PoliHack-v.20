@@ -71,9 +71,11 @@ pub struct StateResponse {
     budget: Budget,
     stores: Vec<Store>,
     pending_approvals: Vec<serde_json::Value>,
-    /// Routine defrosts by the background generator, allowed and refused.
+    /// Routine defrosts by the background generator (see normal.rs).
     legit_allowed: u64,
-    legit_blocked: u64,
+    legit_deferred: u64,
+    legit_completed: u64,
+    legit_avg_delay_s: f64,
 }
 
 /// `GET /api/state`
@@ -102,7 +104,9 @@ pub async fn get_state(State(state): State<SharedState>) -> Json<StateResponse> 
         stores,
         pending_approvals: state.pending_approvals.clone(),
         legit_allowed: state.normal.legit_allowed,
-        legit_blocked: state.normal.legit_blocked,
+        legit_deferred: state.normal.legit_deferred,
+        legit_completed: state.normal.legit_completed,
+        legit_avg_delay_s: round1(state.normal.average_delay_s()),
     })
 }
 
@@ -271,10 +275,13 @@ mod tests {
     #[tokio::test]
     async fn state_reports_the_legitimate_work_counters() {
         let state = state();
-        state.lock().unwrap().normal.legit_blocked = 2;
+        state.lock().unwrap().normal.legit_deferred = 2;
         let json = serde_json::to_value(get_state(State(state)).await.0).unwrap();
         assert_eq!(json["legit_allowed"], 0);
-        assert_eq!(json["legit_blocked"], 2);
+        assert_eq!(json["legit_deferred"], 2);
+        assert_eq!(json["legit_completed"], 0);
+        assert_eq!(json["legit_avg_delay_s"], 0.0);
+        assert!(json.get("legit_blocked").is_none());
     }
 
     #[tokio::test]

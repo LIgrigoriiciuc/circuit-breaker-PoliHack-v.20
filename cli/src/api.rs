@@ -19,7 +19,9 @@ pub struct State {
     pub budget: Budget,
     pub stores: Vec<Store>,
     pub legit_allowed: u64,
-    pub legit_blocked: u64,
+    pub legit_deferred: u64,
+    pub legit_completed: u64,
+    pub legit_avg_delay_s: f64,
 }
 
 #[derive(Deserialize)]

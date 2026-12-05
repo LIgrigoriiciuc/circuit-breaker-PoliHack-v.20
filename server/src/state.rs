@@ -57,6 +57,9 @@ pub struct Store {
     pub defrost: bool,
     #[serde(skip)]
     pub defrost_duration_ticks: u64,
+    /// Duration asked for by the command that started the current defrost, if any.
+    #[serde(skip)]
+    pub defrost_override_ticks: Option<u64>,
     /// Ticks spent in the current defrost.
     #[serde(skip)]
     pub defrost_elapsed_ticks: u64,
@@ -334,6 +337,7 @@ fn new_store(id: u32) -> Store {
         compressor_kw: 0.0,
         defrost: false,
         defrost_duration_ticks: DEFAULT_DEFROST_TICKS,
+        defrost_override_ticks: None,
         defrost_elapsed_ticks: 0,
         status: Status::Ok,
         lease_kw: hard_cap_kw,

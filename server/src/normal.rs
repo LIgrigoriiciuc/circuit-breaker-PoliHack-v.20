@@ -5,46 +5,81 @@
 use rand::Rng;
 use serde_json::{json, Value};
 
-use crate::gate::{self, Command, Decision};
+use crate::gate::{self, Command, CommandResponse, Decision};
 use crate::state::{ActorType, AppState};
 
 const CONTRACTORS: [&str; 2] = ["contractor_ion", "contractor_ana"];
-/// Ticks between routine defrosts: about 20 s.
-const DEFROST_EVERY: std::ops::RangeInclusive<u32> = 36..=44;
+/// Ticks between routine defrosts: about 40 s.
+const DEFROST_EVERY: std::ops::RangeInclusive<u32> = 76..=84;
 /// Ticks between harmless changes: 20 to 60 s.
 const HARMLESS_EVERY: std::ops::RangeInclusive<u32> = 40..=120;
-const FIRST_DEFROST_TICKS: u32 = 40;
+const FIRST_DEFROST_TICKS: u32 = 80;
 const FIRST_HARMLESS_TICKS: u32 = 20;
+/// A routine defrost is short (6 s). It applies to that command only.
+const ROUTINE_DEFROST_TICKS: u64 = 12;
+/// How long a defrost refused for lack of budget waits before being retried (60 s).
+const RETRY_AFTER_TICKS: u64 = 120;
+const SECONDS_PER_TICK: f64 = 0.5;
 
 #[derive(Debug)]
 pub struct NormalOps {
     pub enabled: bool,
+    /// Ticks this generator has been running; stands still while it is off.
+    clock: u64,
     ticks_to_defrost: u32,
     ticks_to_harmless: u32,
-    /// Routine defrosts the gate let through, and refused.
-    /// Harmless changes aren't counted: they would only pad the numbers.
+    /// Routine defrosts refused for lack of budget, waiting to be retried.
+    waiting: Vec<Job>,
+    /// Routine defrosts the gate let through at the first attempt.
     pub legit_allowed: u64,
-    pub legit_blocked: u64,
+    /// Routine defrosts that had to wait for budget at least once.
+    pub legit_deferred: u64,
+    /// Routine defrosts that got through, at once or after waiting.
+    pub legit_completed: u64,
+    /// Total time completed defrosts spent waiting.
+    delay_ticks: u64,
+}
+
+#[derive(Debug, Clone)]
+struct Job {
+    actor: &'static str,
+    store_id: u32,
+    asked_at: u64,
+    retry_at: u64,
+    deferred: bool,
 }
 
 impl Default for NormalOps {
     fn default() -> Self {
         NormalOps {
             enabled: true,
+            clock: 0,
             ticks_to_defrost: FIRST_DEFROST_TICKS,
             ticks_to_harmless: FIRST_HARMLESS_TICKS,
+            waiting: Vec::new(),
             legit_allowed: 0,
-            legit_blocked: 0,
+            legit_deferred: 0,
+            legit_completed: 0,
+            delay_ticks: 0,
         }
     }
 }
 
 impl NormalOps {
-    /// Switching on starts a full countdown, so nothing fires at once.
+    /// Switching on starts a full countdown, so nothing new fires at once.
+    /// Work already waiting is kept.
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         self.ticks_to_defrost = FIRST_DEFROST_TICKS;
         self.ticks_to_harmless = FIRST_HARMLESS_TICKS;
+    }
+
+    /// Average wait of the completed defrosts, counting those that didn't wait.
+    pub fn average_delay_s(&self) -> f64 {
+        if self.legit_completed == 0 {
+            return 0.0;
+        }
+        self.delay_ticks as f64 * SECONDS_PER_TICK / self.legit_completed as f64
     }
 }
 
@@ -53,32 +88,81 @@ pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
     if !state.normal.enabled {
         return;
     }
+    state.normal.clock += 1;
+    let now = state.normal.clock;
+
+    // Older work goes first.
+    let (due, later): (Vec<Job>, Vec<Job>) = std::mem::take(&mut state.normal.waiting)
+        .into_iter()
+        .partition(|job| job.retry_at <= now);
+    state.normal.waiting = later;
+    for job in due {
+        attempt(state, job);
+    }
 
     state.normal.ticks_to_defrost -= 1;
     if state.normal.ticks_to_defrost == 0 {
         state.normal.ticks_to_defrost = rng.random_range(DEFROST_EVERY);
-        match send(state, rng, "defrost", json!(true)) {
-            Some(Decision::Allow) => state.normal.legit_allowed += 1,
-            Some(Decision::Block) => state.normal.legit_blocked += 1,
-            None => {}
+        if let Some((actor, store_id)) = pick_target(state, rng) {
+            let job = Job {
+                actor,
+                store_id,
+                asked_at: now,
+                retry_at: now,
+                deferred: false,
+            };
+            attempt(state, job);
         }
     }
 
     state.normal.ticks_to_harmless -= 1;
     if state.normal.ticks_to_harmless == 0 {
         state.normal.ticks_to_harmless = rng.random_range(HARMLESS_EVERY);
-        if rng.random_bool(0.5) {
+        let (field, value) = if rng.random_bool(0.5) {
             let language = if rng.random_bool(0.5) { "ro" } else { "en" };
-            send(state, rng, "display_language", json!(language));
+            ("display_language", json!(language))
         } else {
-            let brightness = rng.random_range(1..=10);
-            send(state, rng, "display_brightness", json!(brightness));
+            ("display_brightness", json!(rng.random_range(1..=10)))
+        };
+        if let Some((actor, store_id)) = pick_target(state, rng) {
+            send(state, actor, store_id, field, value, None);
         }
     }
 }
 
-/// A random contractor sends one command to a random store in their range.
-fn send(state: &mut AppState, rng: &mut impl Rng, field: &str, value: Value) -> Option<Decision> {
+/// Tries a routine defrost. Lack of budget puts it back in the queue; any other
+/// refusal (safe mode, disabled token) ends it.
+fn attempt(state: &mut AppState, mut job: Job) {
+    let Some(response) = send(
+        state,
+        job.actor,
+        job.store_id,
+        "defrost",
+        json!(true),
+        Some(ROUTINE_DEFROST_TICKS),
+    ) else {
+        return;
+    };
+    let now = state.normal.clock;
+    let normal = &mut state.normal;
+    if response.decision == Decision::Allow {
+        normal.legit_completed += 1;
+        normal.delay_ticks += now - job.asked_at;
+        if !job.deferred {
+            normal.legit_allowed += 1;
+        }
+    } else if response.reason == gate::BUDGET_FULL {
+        if !job.deferred {
+            normal.legit_deferred += 1;
+            job.deferred = true;
+        }
+        job.retry_at = now + RETRY_AFTER_TICKS;
+        normal.waiting.push(job);
+    }
+}
+
+/// A random contractor and a random store in their range.
+fn pick_target(state: &AppState, rng: &mut impl Rng) -> Option<(&'static str, u32)> {
     let actor = CONTRACTORS[rng.random_range(0..CONTRACTORS.len())];
     let reachable: Vec<u32> = state
         .stores
@@ -89,16 +173,28 @@ fn send(state: &mut AppState, rng: &mut impl Rng, field: &str, value: Value) -> 
     if reachable.is_empty() {
         return None;
     }
+    Some((actor, reachable[rng.random_range(0..reachable.len())]))
+}
+
+fn send(
+    state: &mut AppState,
+    actor: &str,
+    store_id: u32,
+    field: &str,
+    value: Value,
+    duration_ticks: Option<u64>,
+) -> Option<CommandResponse> {
     let command = Command {
         actor: actor.to_string(),
         actor_type: ActorType::Human,
         token: gate::token_for(actor)?.to_string(),
-        store_id: reachable[rng.random_range(0..reachable.len())],
+        store_id,
         field: field.to_string(),
         value,
+        duration_ticks,
         ticket: None,
     };
-    Some(gate::handle(state, &command).decision)
+    Some(gate::handle(state, &command))
 }
 
 #[cfg(test)]
@@ -129,24 +225,115 @@ mod tests {
         e.detail.starts_with("defrost")
     }
 
+    fn job(store_id: u32) -> Job {
+        Job {
+            actor: "contractor_ion",
+            store_id,
+            asked_at: 0,
+            retry_at: 0,
+            deferred: false,
+        }
+    }
+
     #[test]
-    fn is_on_by_default_and_sends_a_defrost_about_every_20_seconds() {
+    fn is_on_by_default_and_asks_for_a_defrost_about_every_40_seconds() {
         let mut state = AppState::new();
         let mut rng = StdRng::seed_from_u64(1);
         assert!(state.normal.enabled);
         run(&mut state, &mut rng, FIRST_DEFROST_TICKS - 1);
-        assert_eq!(state.normal.legit_allowed + state.normal.legit_blocked, 0);
+        assert_eq!(
+            state.normal.legit_completed + state.normal.legit_deferred,
+            0
+        );
 
-        run(&mut state, &mut rng, 4000 - FIRST_DEFROST_TICKS + 1);
-        let sent = state.normal.legit_allowed + state.normal.legit_blocked;
-        assert!((90..=112).contains(&sent), "{sent} defrosts in 4000 ticks");
+        run(&mut state, &mut rng, 8000 - FIRST_DEFROST_TICKS + 1);
+        let asked = state.normal.legit_allowed + state.normal.legit_deferred;
+        assert!(
+            (94..=106).contains(&asked),
+            "{asked} defrosts in 8000 ticks"
+        );
+    }
+
+    #[test]
+    fn routine_defrost_is_short_and_does_not_stick_to_the_store() {
+        let mut state = AppState::new();
+        let mut rng = StdRng::seed_from_u64(2);
+        state.set_normal(false);
+        attempt(&mut state, job(1));
+        run(&mut state, &mut rng, ROUTINE_DEFROST_TICKS as u32 - 1);
+        assert!(state.stores[0].defrost);
+        run(&mut state, &mut rng, 1);
+        assert!(!state.stores[0].defrost);
+
+        // The next defrost without a duration, such as an attacker's, runs in full.
+        send(
+            &mut state,
+            "contractor_ion",
+            1,
+            "defrost",
+            json!(true),
+            None,
+        );
+        run(&mut state, &mut rng, 39);
+        assert!(state.stores[0].defrost);
+        run(&mut state, &mut rng, 1);
+        assert!(!state.stores[0].defrost);
+    }
+
+    #[test]
+    fn a_defrost_refused_for_budget_is_retried_after_a_minute() {
+        let mut state = AppState::new();
+        let mut rng = StdRng::seed_from_u64(3);
+        state.budget.kw_at_risk = state.budget.kw_limit;
+        attempt(&mut state, job(1));
+        assert_eq!(state.normal.legit_deferred, 1);
+        assert_eq!(state.normal.legit_completed, 0);
+
+        state.budget.kw_at_risk = 0.0;
+        run(&mut state, &mut rng, RETRY_AFTER_TICKS as u32 - 1);
+        assert!(!state.stores[0].defrost);
+        // Only the retry: the generator's own first defrost comes at tick 80.
+        let before = state.normal.legit_completed;
+        run(&mut state, &mut rng, 1);
+        assert_eq!(state.normal.legit_completed, before + 1);
+        assert_eq!(state.normal.legit_deferred, 1);
+        assert!(state.normal.waiting.is_empty());
+        assert!(state.normal.average_delay_s() > 0.0);
+    }
+
+    #[test]
+    fn a_job_deferred_twice_is_counted_once_and_keeps_its_age() {
+        let mut state = AppState::new();
+        state.budget.kw_at_risk = state.budget.kw_limit;
+        attempt(&mut state, job(1));
+        let waiting = state.normal.waiting.remove(0);
+        state.normal.clock = RETRY_AFTER_TICKS;
+        attempt(&mut state, waiting);
+        assert_eq!(state.normal.legit_deferred, 1);
+
+        let waiting = state.normal.waiting.remove(0);
+        state.normal.clock = 2 * RETRY_AFTER_TICKS;
+        state.budget.kw_at_risk = 0.0;
+        attempt(&mut state, waiting);
+        assert_eq!(state.normal.legit_completed, 1);
+        assert_eq!(state.normal.legit_allowed, 0);
+        assert_eq!(state.normal.average_delay_s(), 120.0);
+    }
+
+    #[test]
+    fn a_defrost_refused_for_another_reason_is_not_retried() {
+        let mut state = AppState::new();
+        state.revoked_actors.insert("contractor_ion".into());
+        attempt(&mut state, job(1));
+        assert!(state.normal.waiting.is_empty());
+        assert_eq!(state.normal.legit_deferred, 0);
     }
 
     #[test]
     fn contractors_stay_in_their_own_range() {
         let mut state = AppState::new();
-        let mut rng = StdRng::seed_from_u64(2);
-        run(&mut state, &mut rng, 4000);
+        let mut rng = StdRng::seed_from_u64(4);
+        run(&mut state, &mut rng, 8000);
         for e in from_contractors(&state) {
             let id = e.store_id.unwrap();
             assert_eq!(id <= 10, e.actor == "contractor_ion", "{} on {id}", e.actor);
@@ -157,17 +344,20 @@ mod tests {
     }
 
     #[test]
-    fn counters_cover_defrosts_and_not_harmless_changes() {
+    fn counters_add_up_and_leave_harmless_changes_out() {
         let mut state = AppState::new();
-        let mut rng = StdRng::seed_from_u64(3);
-        run(&mut state, &mut rng, 4000);
-        let count = |kind| {
-            from_contractors(&state)
-                .filter(|e| e.kind == kind && is_defrost(e))
-                .count() as u64
-        };
-        assert_eq!(state.normal.legit_allowed, count(EventKind::Allowed));
-        assert_eq!(state.normal.legit_blocked, count(EventKind::Blocked));
+        let mut rng = StdRng::seed_from_u64(5);
+        run(&mut state, &mut rng, 8000);
+        let normal = &state.normal;
+        let allowed_events = from_contractors(&state)
+            .filter(|e| e.kind == EventKind::Allowed && is_defrost(e))
+            .count() as u64;
+        assert_eq!(normal.legit_completed, allowed_events);
+        // Every request is either through or still waiting.
+        assert_eq!(
+            normal.legit_allowed + normal.legit_deferred,
+            normal.legit_completed + normal.waiting.len() as u64
+        );
         assert!(from_contractors(&state).any(|e| e.reason == "harmless_field"));
     }
 
@@ -176,7 +366,7 @@ mod tests {
         for seed in 0..5 {
             let mut state = AppState::new();
             let mut rng = StdRng::seed_from_u64(seed);
-            for _ in 0..4000 {
+            for _ in 0..8000 {
                 run(&mut state, &mut rng, 1);
                 assert!(state.budget.kw_at_risk <= state.budget.kw_limit + 1e-9);
             }
@@ -184,31 +374,35 @@ mod tests {
                 .events
                 .iter()
                 .all(|e| e.kind != EventKind::InconsistentReading));
-            assert!(state.normal.legit_allowed > 0);
+            assert!(state.normal.legit_completed > 0);
         }
     }
 
     #[test]
     fn sends_nothing_while_switched_off() {
         let mut state = AppState::new();
-        let mut rng = StdRng::seed_from_u64(4);
+        let mut rng = StdRng::seed_from_u64(6);
         state.set_normal(false);
         run(&mut state, &mut rng, 1000);
         assert_eq!(from_contractors(&state).count(), 0);
 
         state.set_normal(true);
         run(&mut state, &mut rng, FIRST_DEFROST_TICKS);
-        assert_eq!(state.normal.legit_allowed + state.normal.legit_blocked, 1);
+        assert_eq!(state.normal.legit_completed, 1);
     }
 
     #[test]
     fn reset_clears_the_counters_and_switches_back_on() {
         let mut state = AppState::new();
-        let mut rng = StdRng::seed_from_u64(5);
-        run(&mut state, &mut rng, 400);
+        let mut rng = StdRng::seed_from_u64(7);
+        run(&mut state, &mut rng, 800);
         state.set_normal(false);
         state.reset();
         assert!(state.normal.enabled);
-        assert_eq!(state.normal.legit_allowed + state.normal.legit_blocked, 0);
+        assert_eq!(
+            state.normal.legit_completed + state.normal.legit_deferred,
+            0
+        );
+        assert!(state.normal.waiting.is_empty());
     }
 }
