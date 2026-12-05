@@ -85,9 +85,10 @@ If `defense_enabled == false`: skip checks 2–6 and allow everything (used for 
 - Allowed only if `kw_at_risk + cost <= kw_limit`. On allow, the store's cost is added to `kw_at_risk` and the store becomes `at_risk`.
 
 **Budget 2: per day (cumulative damage).**
-- `daily_used` = sum of warm degree-ticks across the fleet in the last 24h (simulated day can be shortened for the demo).
+- `daily_used` = sum of warm degree-ticks across the fleet over a rolling demo "day" of 10 minutes. `daily_limit` = 6000 (about five 40-tick defrosts at 30 °C outside).
 - If `daily_used >= daily_limit`, new risky commands are blocked even if Budget 1 has room. This stops "slow" attacks that wait for each store to recover.
-- Tuning for step 5: keep the 40-tick default defrost (about 1,270 degree-ticks each at 30 °C outside) and set `daily_limit` so that a few normal maintenance defrosts fit per demo day, but `cb attack slow` is blocked after about 4–5 stores.
+- Refusal reason `daily_budget_full`. It is checked first in check 6, applies online and offline (offline gates read the same count: a simulation shortcut), and never blocks harmless changes or `defrost: false`. Routine work refused by it is retried like `budget_full`.
+- A 40-tick defrost costs about 1,270 degree-ticks, a 12-tick routine one about 50, so routine work fits easily while `cb attack slow` is stopped after about 5 stores.
 
 **Release (physics-checked recovery).**
 - A store's kW is released from Budget 1 only when: `sensor_temp_c` is back in safe range for N consecutive ticks (e.g. 30 ticks ≈ 15 s in demo time) **and** the compressor has been running (`compressor_kw > 0`) during that recovery period.
@@ -152,7 +153,7 @@ Counters (routine **defrosts** only): `legit_allowed` got through at the first a
   "legit_deferred": 3,
   "legit_completed": 14,
   "legit_avg_delay_s": 12.9,
-  "budget": { "kw_at_risk": 75, "kw_limit": 100, "daily_used": 120, "daily_limit": 400 },
+  "budget": { "kw_at_risk": 75, "kw_limit": 100, "daily_used": 1270, "daily_limit": 6000 },
   "stores": [
     { "id": 2, "name": "Store 2", "kw": 10, "temp_c": -17.8, "setpoint_c": -18,
       "compressor_kw": 2.5, "defrost": false,
@@ -191,7 +192,7 @@ Every `/api/admin/*` request must send the header `X-Token: tok-owner`; otherwis
 - `POST /api/admin/defense` `{ "enabled": false }`
 - `POST /api/admin/normal` `{ "enabled": false }` (background legitimate work)
 - `POST /api/admin/coordinator` `{ "online": false }`
-- `POST /api/admin/outside_temp` `{ "celsius": 30 }`
+- `POST /api/admin/outside_temp` `{ "celsius": 30 }` (−40 to 60, else `400 invalid_value`)
 - `POST /api/admin/spoof` `{ "store_id": 1, "sensor_temp_c": -18 }` (simulated attacker spoof)
 - `POST /api/admin/hacked_coordinator` `{ "store_id": 1, "lease_kw": 500 }` (gate must refuse: above hard cap)
 - `POST /api/admin/unlock` `{}` (owner unlocks safe mode)

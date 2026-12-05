@@ -1,6 +1,6 @@
 //! Everything the server knows, held in memory.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -28,8 +28,10 @@ const DEFAULT_KW_LIMIT: f64 = 100.0;
 /// Every other gate has a hard cap of 0.
 const LEASED_STORE_IDS: [u32; 4] = [2, 6, 14, 18];
 const LEASED_HARD_CAP_KW: f64 = 25.0;
-/// Owner-set "per day" limit, in warm degree-ticks.
-const DEFAULT_DAILY_LIMIT: f64 = 400.0;
+/// Owner-set "per day" limit, in warm degree-ticks: about five full defrosts.
+const DEFAULT_DAILY_LIMIT: f64 = 6000.0;
+/// Length of the demo "day" that the daily count looks back over: 10 minutes.
+pub const DAY_TICKS: usize = 1200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -167,6 +169,8 @@ pub struct AppState {
     pub honeypot: Honeypot,
     /// Simulation ticks since start or reset.
     pub tick: u64,
+    /// Warm degree-ticks of each of the last `DAY_TICKS` ticks.
+    recent_damage: VecDeque<f64>,
 }
 
 impl AppState {
@@ -198,6 +202,7 @@ impl AppState {
             normal: NormalOps::default(),
             honeypot: Honeypot::default(),
             tick: 0,
+            recent_damage: VecDeque::with_capacity(DAY_TICKS + 1),
         }
     }
 
@@ -296,6 +301,24 @@ impl AppState {
             None,
             reason,
             format!("token of {actor} disabled; pending approvals cancelled"),
+        )
+    }
+
+    /// Adds one tick's warm degree-ticks to the rolling day.
+    pub fn record_damage(&mut self, degree_ticks: f64) {
+        self.recent_damage.push_back(degree_ticks);
+        if self.recent_damage.len() > DAY_TICKS {
+            self.recent_damage.pop_front();
+        }
+        // Summed afresh, so float errors can't pile up over a long run.
+        self.budget.daily_used = self.recent_damage.iter().sum();
+    }
+
+    pub fn set_outside_temp(&mut self, celsius: f64) -> u64 {
+        self.outside_temp_c = celsius;
+        self.log_admin(
+            "outside_temp",
+            &format!("outside temperature set to {celsius:.1} °C"),
         )
     }
 

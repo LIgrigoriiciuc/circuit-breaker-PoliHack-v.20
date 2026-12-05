@@ -19,6 +19,9 @@ use crate::state::{Budget, Event, EventKind, SharedState, Store};
 /// Cookie that ties a fake change to the fake login before it.
 const SESSION_COOKIE: &str = "ctrl_session";
 
+/// Outside temperatures the simulation accepts.
+const OUTSIDE_TEMP_RANGE_C: std::ops::RangeInclusive<f64> = -40.0..=60.0;
+
 /// Header carrying the owner token on admin requests.
 const TOKEN_HEADER: &str = "x-token";
 
@@ -30,6 +33,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/coordinator", post(post_coordinator))
         .route("/hacked_coordinator", post(post_hacked_coordinator))
         .route("/spoof", post(post_spoof))
+        .route("/outside_temp", post(post_outside_temp))
         .route("/unlock", post(post_unlock))
         .route("/reset", post(post_reset))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_owner));
@@ -222,6 +226,23 @@ fn unknown_store() -> Response {
 }
 
 #[derive(Deserialize)]
+pub struct OutsideTempRequest {
+    celsius: f64,
+}
+
+/// `POST /api/admin/outside_temp`
+pub async fn post_outside_temp(
+    State(state): State<SharedState>,
+    Json(request): Json<OutsideTempRequest>,
+) -> Response {
+    if !OUTSIDE_TEMP_RANGE_C.contains(&request.celsius) {
+        let body = Json(json!({ "ok": false, "reason": "invalid_value" }));
+        return (StatusCode::BAD_REQUEST, body).into_response();
+    }
+    AdminResponse::ok(state.lock().unwrap().set_outside_temp(request.celsius)).into_response()
+}
+
+#[derive(Deserialize)]
 pub struct SpoofRequest {
     store_id: u32,
     sensor_temp_c: f64,
@@ -342,8 +363,7 @@ mod tests {
         if let Some(token) = token {
             request = request.header("X-Token", token);
         }
-        let body =
-            r#"{"enabled":false,"online":false,"store_id":1,"sensor_temp_c":-18,"lease_kw":500}"#;
+        let body = r#"{"enabled":false,"online":false,"store_id":1,"sensor_temp_c":-18,"lease_kw":500,"celsius":45}"#;
         let request = request.body(Body::from(body)).unwrap();
         router(state.clone())
             .oneshot(request)
@@ -361,6 +381,7 @@ mod tests {
             "coordinator",
             "hacked_coordinator",
             "spoof",
+            "outside_temp",
             "unlock",
             "reset",
         ] {
@@ -374,6 +395,7 @@ mod tests {
         assert!(state.defense_enabled);
         assert!(state.normal.enabled);
         assert!(state.coordinator_online);
+        assert_eq!(state.outside_temp_c, 30.0);
         assert!(state.stores[0].spoof_c.is_none());
         assert!(state.events.iter().all(|e| e.kind == EventKind::Blocked));
     }
@@ -399,6 +421,20 @@ mod tests {
         assert!(!state.coordinator_online);
         assert_eq!(state.stores[0].lease_kw, 0.0);
         assert_eq!(state.events.last().unwrap().kind, EventKind::LeaseRefused);
+    }
+
+    #[tokio::test]
+    async fn owner_can_change_the_weather_within_reason() {
+        let state = state();
+        let status = admin_post(&state, "/api/admin/outside_temp", Some("tok-owner")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state.lock().unwrap().outside_temp_c, 45.0);
+        for celsius in [-41.0, 61.0] {
+            let response =
+                post_outside_temp(State(state.clone()), Json(OutsideTempRequest { celsius })).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(state.lock().unwrap().outside_temp_c, 45.0);
     }
 
     #[tokio::test]

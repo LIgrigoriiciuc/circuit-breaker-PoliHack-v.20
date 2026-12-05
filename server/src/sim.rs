@@ -18,12 +18,13 @@ const COMPRESSOR_SHARE: f64 = 0.25;
 pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
     state.tick += 1;
     let outside = state.outside_temp_c;
+    let mut damage = 0.0;
     for store in &mut state.stores {
         let noise = rng.random_range(-NOISE_C..=NOISE_C);
         step_store(store, outside, noise);
-        // Not yet windowed to 24h; that comes with the daily budget (step 5).
-        state.budget.daily_used += (store.temp_c - SAFE_MAX_C).max(0.0);
+        damage += (store.temp_c - SAFE_MAX_C).max(0.0);
     }
+    state.record_damage(damage);
 }
 
 fn step_store(store: &mut Store, outside_c: f64, noise_c: f64) {
@@ -99,6 +100,18 @@ mod tests {
         }
         assert!(state.stores[0].temp_c > SAFE_MAX_C);
         assert!(state.budget.daily_used > 0.0);
+    }
+
+    #[test]
+    fn damage_older_than_a_day_drops_out_of_the_count() {
+        let mut state = AppState::new();
+        state.record_damage(100.0);
+        for _ in 0..crate::state::DAY_TICKS - 1 {
+            state.record_damage(0.0);
+        }
+        assert_eq!(state.budget.daily_used, 100.0);
+        state.record_damage(1.0);
+        assert_eq!(state.budget.daily_used, 1.0);
     }
 
     #[test]

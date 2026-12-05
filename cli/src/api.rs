@@ -186,6 +186,10 @@ impl Client {
         self.send(self.admin_request("hacked_coordinator", &body))
     }
 
+    pub fn set_outside_temp(&self, celsius: f64) -> Result<()> {
+        self.admin("outside_temp", &json!({ "celsius": celsius }))
+    }
+
     pub fn spoof(&self, store_id: u32, sensor_temp_c: f64) -> Result<()> {
         let body = json!({ "store_id": store_id, "sensor_temp_c": sensor_temp_c });
         self.admin("spoof", &body)

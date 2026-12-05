@@ -1,7 +1,8 @@
 //! Every remote command passes through here. Checks run in the order given in CLAUDE.md.
 //!
 //! Built so far: 1 identity, 2 reach, 3 sensitivity, 4 owner limits, 5 AI scope,
-//! safe mode, 6 budget (at once, or the store's lease when offline) and 7 logging. Approval of AI
+//! safe mode, 6 budgets (per day, then at once or the store's lease when offline)
+//! and 7 logging. Approval of AI
 //! changes on untrusted tickets arrives with approvals (step 9).
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,8 @@ use crate::state::{ActorType, AppState, EventKind, Status, Store};
 
 /// Reason given when the at-once budget has no room.
 const BUDGET_FULL: &str = "budget_full";
+/// Reason given when the rolling day's damage has reached the limit.
+const DAILY_FULL: &str = "daily_budget_full";
 /// Reasons given while the coordinator is offline.
 const LEASE_EXCEEDED: &str = "lease_exceeded";
 const LEASE_EXPIRED: &str = "lease_expired";
@@ -20,7 +23,7 @@ const LEASE_EXPIRED: &str = "lease_expired";
 /// Whether a refusal only means "no room right now", so the same request can
 /// succeed later.
 pub fn is_out_of_budget(reason: &str) -> bool {
-    [BUDGET_FULL, LEASE_EXCEEDED, LEASE_EXPIRED].contains(&reason)
+    [BUDGET_FULL, DAILY_FULL, LEASE_EXCEEDED, LEASE_EXPIRED].contains(&reason)
 }
 
 /// Mock 2FA: one fixed token per actor. The actor type is part of the identity,
@@ -227,7 +230,10 @@ fn decide(state: &mut AppState, cmd: &Command) -> Verdict {
         return allow("no_added_risk", what);
     }
 
-    // 6. Budget left?
+    // 6. Budget left? First the day's damage, which waiting for recovery can't reset.
+    if let Some(refusal) = daily_refusal(state, cmd) {
+        return refusal;
+    }
     let cost = coordinator::added_cost(state, index);
     if !state.coordinator_online {
         return spend_lease(state, index, cmd, cost, what);
@@ -287,6 +293,21 @@ pub fn is_owner_token(token: &str) -> bool {
     CREDENTIALS
         .iter()
         .any(|&(actor, expected, _)| actor == "owner" && expected == token)
+}
+
+/// The daily budget: once the fleet has been warm too much, nothing risky.
+/// Offline gates read the same count: a shortcut of the simulation.
+fn daily_refusal(state: &AppState, cmd: &Command) -> Option<Verdict> {
+    let budget = &state.budget;
+    (budget.daily_used >= budget.daily_limit).then(|| {
+        block(
+            DAILY_FULL,
+            format!(
+                "{} refused: the fleet has {:.0}/{:.0} warm degree-ticks today",
+                cmd.field, budget.daily_used, budget.daily_limit
+            ),
+        )
+    })
 }
 
 /// Check 6 without the coordinator: the gate may use only its own lease.
@@ -877,6 +898,25 @@ mod tests {
             .all(|e| e.kind == EventKind::LeaseRefused));
         assert_eq!(offer_lease(&mut state, 2, 25.0).map(|r| r.0), Some(true));
         assert_eq!(offer_lease(&mut state, 99, 1.0), None);
+    }
+
+    #[test]
+    fn a_spent_day_blocks_risky_changes_even_with_room_at_once() {
+        for online in [true, false] {
+            let mut state = AppState::new();
+            state.set_coordinator(online);
+            state.budget.daily_used = state.budget.daily_limit;
+            assert_decision(
+                &mut state,
+                &defrost(2),
+                Decision::Block,
+                "daily_budget_full",
+            );
+            let stop = ion(2, "defrost", json!(false));
+            assert_decision(&mut state, &stop, Decision::Allow, "no_added_risk");
+            let language = ion(2, "display_language", json!("ro"));
+            assert_decision(&mut state, &language, Decision::Allow, "harmless_field");
+        }
     }
 
     #[test]

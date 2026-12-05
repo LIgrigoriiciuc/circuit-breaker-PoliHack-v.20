@@ -59,6 +59,11 @@ enum Command {
         #[arg(long, default_value_t = 500.0)]
         kw: f64,
     },
+    /// Set the outside temperature in °C.
+    Heat {
+        #[arg(allow_negative_numbers = true)]
+        celsius: f64,
+    },
     /// Owner unlocks every store in safe mode.
     Unlock,
     /// Restore a healthy fleet and clear the log.
@@ -69,6 +74,8 @@ enum Command {
 enum Attack {
     /// Use Ion's stolen token to defrost all stores.
     MassDefrost,
+    /// Patient attacker: one store at a time, waiting for each to recover.
+    Slow,
     /// Defrost a store, then fake a "-18 °C, all good" sensor reading.
     Spoof {
         #[arg(long, default_value_t = 1)]
@@ -110,6 +117,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Watch => watch::watch(&client),
         Command::Attack { attack } => match attack {
             Attack::MassDefrost => attacks::mass_defrost(&client)?,
+            Attack::Slow => attacks::slow(&client)?,
             Attack::Spoof { store } => attacks::spoof(&client, store)?,
         },
         Command::Honeypot => honeypot::visit(&client)?,
@@ -134,6 +142,10 @@ fn run(cli: Cli) -> Result<()> {
             leases::set_coordinator(&client, matches!(mode, OnOff::On))?
         }
         Command::HackedCoordinator { store, kw } => leases::hacked_coordinator(&client, store, kw)?,
+        Command::Heat { celsius } => {
+            client.set_outside_temp(celsius)?;
+            println!("Outside temperature is now {celsius} °C.");
+        }
         Command::Unlock => {
             client.unlock()?;
             println!("Safe mode unlocked. Counted kW is released once recovery is proven.");

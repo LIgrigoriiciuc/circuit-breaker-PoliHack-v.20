@@ -301,6 +301,63 @@ mod tests {
         assert!(state.normal.average_delay_s() > 0.0);
     }
 
+    /// A patient attacker: one store at a time, each fully recovered before the
+    /// next. Returns how many stores they get before the daily budget stops them.
+    fn slow_attack(state: &mut AppState, rng: &mut StdRng) -> u32 {
+        let mut taken = 0;
+        for store_id in 1..=10 {
+            let index = store_id as usize - 1;
+            loop {
+                let response = send(
+                    state,
+                    "contractor_ion",
+                    store_id,
+                    "defrost",
+                    json!(true),
+                    None,
+                )
+                .unwrap();
+                match response.reason.as_str() {
+                    "within_budget" => break,
+                    "budget_full" => run(state, rng, 10),
+                    "daily_budget_full" => return taken,
+                    other => panic!("unexpected refusal: {other}"),
+                }
+            }
+            taken += 1;
+            while state.stores[index].at_risk_kw > 0.0 {
+                run(state, rng, 1);
+            }
+        }
+        taken
+    }
+
+    #[test]
+    fn slow_attack_is_stopped_by_the_day_after_four_or_five_stores() {
+        for normal in [false, true] {
+            for seed in 0..5 {
+                let mut state = AppState::new();
+                state.set_normal(normal);
+                let mut rng = StdRng::seed_from_u64(seed);
+                let taken = slow_attack(&mut state, &mut rng);
+                assert!(
+                    (4..=5).contains(&taken),
+                    "normal={normal} seed={seed}: {taken}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn routine_work_alone_stays_far_below_the_daily_limit() {
+        let mut state = AppState::new();
+        let mut rng = StdRng::seed_from_u64(11);
+        for _ in 0..8000 {
+            run(&mut state, &mut rng, 1);
+            assert!(state.budget.daily_used < state.budget.daily_limit / 2.0);
+        }
+    }
+
     #[test]
     fn work_refused_for_lack_of_a_lease_waits_for_the_coordinator() {
         let mut state = AppState::new();
