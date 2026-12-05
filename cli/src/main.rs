@@ -3,6 +3,7 @@
 mod ai;
 mod api;
 mod attacks;
+mod config;
 mod honeypot;
 mod leases;
 mod maintenance;
@@ -45,6 +46,11 @@ enum Command {
         #[command(subcommand)]
         scenario: AiScenario,
     },
+    /// Show or change the owner's limits.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
     /// A contractor asks for a defrost window on five stores.
     Maintenance,
     /// Owner approves a waiting request.
@@ -75,6 +81,20 @@ enum Command {
     Unlock,
     /// Restore a healthy fleet and clear the log.
     Reset,
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// The limits in force.
+    Show,
+    /// Change one limit.
+    Set {
+        /// kw_limit, daily_limit, max_setpoint_c, max_defrost_ticks or
+        /// hard_cap.<store id>
+        key: String,
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -127,6 +147,10 @@ fn run(cli: Cli) -> Result<()> {
             Attack::Slow => attacks::slow(&client)?,
             Attack::Spoof { store } => attacks::spoof(&client, store)?,
         },
+        Command::Config { action } => match action {
+            ConfigAction::Show => config::show(&client)?,
+            ConfigAction::Set { key, value } => config::set(&client, &key, &value)?,
+        },
         Command::Maintenance => maintenance::request(&client)?,
         Command::Approve { id } => maintenance::answer(&client, id, true)?,
         Command::Deny { id } => maintenance::answer(&client, id, false)?,
@@ -162,7 +186,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Reset => {
             client.reset()?;
-            println!("Simulation reset: healthy fleet, defense ON, normal operations ON.");
+            println!("Simulation reset: healthy fleet, default limits, defense ON, normal operations ON.");
         }
     }
     Ok(())

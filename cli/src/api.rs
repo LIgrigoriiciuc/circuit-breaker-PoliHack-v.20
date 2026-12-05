@@ -45,6 +45,21 @@ pub struct Approval {
 }
 
 #[derive(Deserialize)]
+pub struct Config {
+    pub kw_limit: f64,
+    pub daily_limit: f64,
+    pub max_setpoint_c: f64,
+    pub max_defrost_ticks: u64,
+    pub stores: Vec<StoreCap>,
+}
+
+#[derive(Deserialize)]
+pub struct StoreCap {
+    pub id: u32,
+    pub hard_cap_kw: f64,
+}
+
+#[derive(Deserialize)]
 pub struct Store {
     pub id: u32,
     pub name: String,
@@ -145,6 +160,29 @@ impl Client {
                 "value": true,
             }),
         )
+    }
+
+    pub fn config(&self) -> Result<Config> {
+        let request = self.http.get(self.url("/api/config"));
+        self.send(request.header("X-Token", OWNER_TOKEN))
+    }
+
+    /// Changes limits. A refusal comes back as the server's reason and detail.
+    pub fn put_config(&self, update: &Value) -> Result<()> {
+        let response = self
+            .http
+            .put(self.url("/api/config"))
+            .header("X-Token", OWNER_TOKEN)
+            .json(update)
+            .send()
+            .map_err(|e| e.to_string())?;
+        if response.status().is_success() {
+            return Ok(());
+        }
+        let status = response.status();
+        let body: Value = response.json().map_err(|_| status.to_string())?;
+        let text = |key: &str| body[key].as_str().unwrap_or("?").to_string();
+        Err(format!("refused ({}): {}", text("reason"), text("detail")))
     }
 
     /// The owner's answer to a waiting request. `None` if nothing waits under `id`.

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::approvals::Approval;
+use crate::config;
 use crate::coordinator::{self, LEASE_TICKS};
 use crate::honeypot::Honeypot;
 use crate::normal::NormalOps;
@@ -31,6 +32,9 @@ const LEASED_STORE_IDS: [u32; 4] = [2, 6, 14, 18];
 const LEASED_HARD_CAP_KW: f64 = 25.0;
 /// Owner-set "per day" limit, in warm degree-ticks: about five full defrosts.
 const DEFAULT_DAILY_LIMIT: f64 = 6000.0;
+/// Owner limits on single commands (check 4).
+const DEFAULT_MAX_SETPOINT_C: f64 = config::HIGHEST_MAX_SETPOINT_C;
+const DEFAULT_MAX_DEFROST_TICKS: u64 = 120;
 /// Length of the demo "day" that the daily count looks back over: 10 minutes.
 pub const DAY_TICKS: usize = 1200;
 
@@ -164,12 +168,20 @@ pub struct Event {
     pub detail: String,
 }
 
+/// The limits of check 4, set by the owner (see config.rs).
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub max_setpoint_c: f64,
+    pub max_defrost_ticks: u64,
+}
+
 #[derive(Debug)]
 pub struct AppState {
     pub outside_temp_c: f64,
     pub defense_enabled: bool,
     pub coordinator_online: bool,
     pub budget: Budget,
+    pub limits: Limits,
     pub stores: Vec<Store>,
     /// Requests waiting for the owner.
     pub pending_approvals: Vec<Approval>,
@@ -210,6 +222,10 @@ impl AppState {
                 kw_limit: DEFAULT_KW_LIMIT,
                 daily_used: 0.0,
                 daily_limit: DEFAULT_DAILY_LIMIT,
+            },
+            limits: Limits {
+                max_setpoint_c: DEFAULT_MAX_SETPOINT_C,
+                max_defrost_ticks: DEFAULT_MAX_DEFROST_TICKS,
             },
             stores,
             pending_approvals: Vec::new(),

@@ -180,6 +180,13 @@ fn carry_out(state: &mut AppState, approval: &Approval) -> Result<(&'static str,
             "approvals need the coordinator".to_string(),
         ));
     }
+    // The owner may have tightened the limits since the request was made.
+    gate::check_limits(
+        &state.limits,
+        &approval.field,
+        &approval.value,
+        approval.duration_ticks,
+    )?;
     if indices.len() > 1 {
         open_window(state, &indices, approval)
     } else {
@@ -265,7 +272,8 @@ fn open_window(
 
 fn apply(state: &mut AppState, index: usize, approval: &Approval) {
     gate::apply(
-        &mut state.stores[index],
+        state,
+        index,
         &approval.field,
         &approval.value,
         approval.duration_ticks,
