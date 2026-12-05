@@ -5,10 +5,12 @@ use std::sync::{Arc, Mutex};
 
 use plant::{Plant, DEFAULT_OUTSIDE_TEMP_C, STORE_COUNT};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::approvals::Approval;
 use crate::config;
 use crate::coordinator::{self, LEASE_TICKS};
+use crate::field::{Change, Write};
 use crate::honeypot::Honeypot;
 use crate::normal::NormalOps;
 
@@ -87,6 +89,27 @@ pub struct Store {
     /// Set while the store is part of an approved maintenance window.
     #[serde(skip)]
     pub window: Option<Window>,
+    /// False while the store's controller can't be reached (networked mode).
+    /// Only sent when false, so single-process replies look as before.
+    #[serde(skip_serializing_if = "is_true")]
+    pub available: bool,
+    /// Whether the current outage of the controller has been logged.
+    #[serde(skip)]
+    pub reported_lost: bool,
+    /// Changes queued for the controller and not yet written.
+    #[serde(skip)]
+    pub pending_writes: u32,
+    /// Physics ticks covered by the readings since they were last judged:
+    /// always 1 in the single-process simulation, 0 if there is nothing new.
+    #[serde(skip)]
+    pub fresh_ticks: u32,
+    /// The controller's sample counter at the last poll.
+    #[serde(skip)]
+    pub last_sample: Option<u16>,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// An owner-approved maintenance window on one store (see approvals.rs).
@@ -136,6 +159,8 @@ pub enum EventKind {
     InconsistentReading,
     SafeMode,
     LeaseRefused,
+    ControllerUnreachable,
+    ControllerRestored,
     ApprovalRequested,
     Approved,
     Denied,
@@ -194,6 +219,8 @@ pub struct AppState {
     pub tick: u64,
     /// Warm degree-ticks of each of the last `DAY_TICKS` ticks.
     recent_damage: VecDeque<f64>,
+    /// Queue to the controllers in networked mode; `None` in single-process mode.
+    field: Option<UnboundedSender<Write>>,
 }
 
 impl AppState {
@@ -231,6 +258,30 @@ impl AppState {
             honeypot: Honeypot::default(),
             tick: 0,
             recent_damage: VecDeque::with_capacity(DAY_TICKS + 1),
+            field: None,
+        }
+    }
+
+    /// Switches to networked mode: the stores are unavailable until their
+    /// controllers answer, and changes are queued for them.
+    pub fn connect_field(&mut self) -> UnboundedReceiver<Write> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.field = Some(sender);
+        for store in &mut self.stores {
+            store.available = false;
+        }
+        receiver
+    }
+
+    /// Queues a change for a store's controller. Does nothing in single-process
+    /// mode, where changing the state is all there is to do.
+    pub fn send_field(&mut self, store_id: u32, change: Change) {
+        let Some(field) = &self.field else { return };
+        let Some(store) = self.stores.iter_mut().find(|s| s.id == store_id) else {
+            return;
+        };
+        if field.send(Write { store_id, change }).is_ok() {
+            store.pending_writes += 1;
         }
     }
 
@@ -314,9 +365,24 @@ impl AppState {
     pub fn reset(&mut self) -> u64 {
         let next_event_id = self.next_event_id;
         let next_approval_id = self.next_approval_id;
+        let field = self.field.take();
+        let links: Vec<(bool, bool)> = self
+            .stores
+            .iter()
+            .map(|s| (s.available, s.reported_lost))
+            .collect();
         *self = AppState::new();
         self.next_event_id = next_event_id;
         self.next_approval_id = next_approval_id;
+        // A reset doesn't change which controllers can be reached.
+        self.field = field;
+        for (store, (available, reported_lost)) in self.stores.iter_mut().zip(links) {
+            store.available = available;
+            store.reported_lost = reported_lost;
+        }
+        for store_id in 1..=STORE_COUNT {
+            self.send_field(store_id, Change::Reset);
+        }
         self.log_admin("reset", "simulation reset")
     }
 
@@ -358,6 +424,9 @@ impl AppState {
 
     pub fn set_outside_temp(&mut self, celsius: f64) -> u64 {
         self.outside_temp_c = celsius;
+        for store_id in 1..=STORE_COUNT {
+            self.send_field(store_id, Change::Outside(celsius));
+        }
         self.log_admin(
             "outside_temp",
             &format!("outside temperature set to {celsius:.1} °C"),
@@ -386,6 +455,7 @@ impl AppState {
     pub fn spoof_sensor(&mut self, store_id: u32, sensor_temp_c: f64) -> Option<u64> {
         let store = self.stores.iter_mut().find(|s| s.id == store_id)?;
         store.spoof_c = Some(sensor_temp_c);
+        self.send_field(store_id, Change::Spoof(Some(sensor_temp_c)));
         Some(self.log_admin_on(
             Some(store_id),
             "sensor_spoof",
@@ -397,7 +467,7 @@ impl AppState {
     /// again and any simulated spoof is gone. Counted kW stays counted until
     /// recovery is proven afresh.
     pub fn unlock(&mut self) -> u64 {
-        let mut unlocked = 0;
+        let mut unlocked = Vec::new();
         for store in self
             .stores
             .iter_mut()
@@ -412,10 +482,14 @@ impl AppState {
             store.sensor_distrusted = false;
             store.sensor_temp_c = store.temp_c;
             store.recovery = Recovery::default();
-            unlocked += 1;
+            unlocked.push(store.id);
+        }
+        for &store_id in &unlocked {
+            self.send_field(store_id, Change::Spoof(None));
         }
         self.honeypot.forget_signals();
-        self.log_admin("unlock", &format!("owner unlocked {unlocked} store(s)"))
+        let count = unlocked.len();
+        self.log_admin("unlock", &format!("owner unlocked {count} store(s)"))
     }
 
     fn log_admin(&mut self, reason: &str, detail: &str) -> u64 {
@@ -469,6 +543,11 @@ fn new_store(id: u32) -> Store {
         recovery: Recovery::default(),
         sensor_distrusted: false,
         window: None,
+        available: true,
+        reported_lost: false,
+        pending_writes: 0,
+        fresh_ticks: 1,
+        last_sample: None,
     }
 }
 

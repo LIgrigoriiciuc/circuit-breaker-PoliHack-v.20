@@ -167,6 +167,13 @@ fn carry_out(state: &mut AppState, approval: &Approval) -> Result<(&'static str,
         .filter_map(|&id| state.stores.iter().position(|s| s.id == id))
         .collect();
 
+    // No change, approved or not, reaches a controller that isn't there.
+    if indices.iter().any(|&i| !state.stores[i].available) {
+        return Err((
+            gate::UNREACHABLE,
+            "a controller in the request can't be reached".to_string(),
+        ));
+    }
     if !state.defense_enabled {
         for &index in &indices {
             coordinator::mark_at_risk(state, index);

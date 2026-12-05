@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::approvals::{self, Queued};
 use crate::coordinator::{self, LeaseError};
+use crate::field::Change;
 use crate::honeypot::{self, Signal};
 use crate::state::{ActorType, AppState, EventKind, Limits, Status, Store};
 
@@ -18,6 +19,8 @@ pub const BUDGET_FULL: &str = "budget_full";
 pub const DAILY_FULL: &str = "daily_budget_full";
 /// Reason given while a store is busy with an approved maintenance job.
 pub const IN_MAINTENANCE: &str = "maintenance_in_progress";
+/// Reason given while a store's controller can't be reached (networked mode).
+pub const UNREACHABLE: &str = "controller_unreachable";
 /// Reasons given while the coordinator is offline.
 const LEASE_EXCEEDED: &str = "lease_exceeded";
 const LEASE_EXPIRED: &str = "lease_expired";
@@ -31,6 +34,7 @@ pub fn is_out_of_budget(reason: &str) -> bool {
         LEASE_EXCEEDED,
         LEASE_EXPIRED,
         IN_MAINTENANCE,
+        UNREACHABLE,
     ]
     .contains(&reason)
 }
@@ -226,6 +230,10 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
     }
 
     if !state.defense_enabled {
+        // Not a check: a change can't reach a controller that isn't there.
+        if let Some(refusal) = unreachable_refusal(state, cmd, &indices) {
+            return refusal;
+        }
         for &index in &indices {
             // Still track what is exposed, so the fleet shows red.
             if is_risky(cmd) {
@@ -285,6 +293,10 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
         );
     }
 
+    if let Some(refusal) = unreachable_refusal(state, cmd, &indices) {
+        return refusal;
+    }
+
     if !is_risky(cmd) {
         for &index in &indices {
             apply_command(state, index, cmd);
@@ -332,6 +344,25 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
         "within_budget",
         format!("{what}: fleet at {total:.1}/{limit:.0} kW"),
     )
+}
+
+/// A sensitive change needs the controller; harmless ones have no register.
+fn unreachable_refusal(state: &AppState, cmd: &Command, indices: &[usize]) -> Option<Verdict> {
+    if !is_sensitive(&cmd.field) {
+        return None;
+    }
+    indices.iter().find_map(|&i| {
+        let store = &state.stores[i];
+        (!store.available).then(|| {
+            block(
+                UNREACHABLE,
+                format!(
+                    "{} refused: the controller of store {} can't be reached",
+                    cmd.field, store.id
+                ),
+            )
+        })
+    })
 }
 
 fn window_refusal(state: &AppState, cmd: &Command, indices: &[usize]) -> Option<Verdict> {
@@ -598,10 +629,12 @@ pub fn apply(
     let store: &mut Store = &mut state.stores[index];
     let duration_ticks =
         duration_ticks.or((enforce && store.defrost_duration_ticks > max).then_some(max));
+    let mut change = None;
     match field {
         "setpoint" => {
             if let Some(v) = value.as_f64() {
                 store.setpoint_c = v;
+                change = Some(Change::Setpoint(v));
             }
         }
         "defrost" => {
@@ -609,14 +642,24 @@ pub fn apply(
                 store.defrost = v;
                 store.defrost_elapsed_ticks = 0;
                 store.defrost_override_ticks = duration_ticks.filter(|_| v);
+                change = Some(Change::Defrost {
+                    on: v,
+                    once: store.defrost_override_ticks,
+                });
             }
         }
         "defrost_duration" => {
             if let Some(v) = value.as_u64() {
                 store.defrost_duration_ticks = v;
+                change = Some(Change::DefrostDuration(v));
             }
         }
         _ => {}
+    }
+    // In networked mode the controller is the real thing: write it there.
+    if let Some(change) = change {
+        let store_id = store.id;
+        state.send_field(store_id, change);
     }
 }
 

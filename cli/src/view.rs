@@ -55,7 +55,10 @@ pub fn print_status(state: &State) {
 fn store_row(s: &Store) -> String {
     let lease = format!("{:.0}/{:.0}", s.lease_kw, s.hard_cap_kw);
     // The status is padded before painting, so escape codes don't skew the width.
-    let status = paint(status_style(&s.status), &format!("● {}", s.status));
+    let mut status = paint(status_style(&s.status), &format!("● {}", s.status));
+    if !s.available {
+        status.push_str(&paint(color(AnsiColor::Red), " (unreachable)"));
+    }
     format!(
         "{:>3}  {:<9} {:>4.0}  {:>7.1}  {:>8.1}  {:>7.2}  {:<7}  {:>9}  {status}",
         s.id,
@@ -192,11 +195,17 @@ fn offline_banner(state: &State) -> String {
 
 /// A store as a solid colored block. The label keeps it readable without color.
 pub fn store_cell(s: &Store) -> String {
-    let (label, background) = match s.status.as_str() {
+    let shown = if s.available {
+        s.status.as_str()
+    } else {
+        "lost"
+    };
+    let (label, background) = match shown {
         "ok" => ("OK", AnsiColor::Green),
         "at_risk" => ("RISK", AnsiColor::Red),
         "recovering" => ("RECOV", AnsiColor::Yellow),
         "safe_mode" => ("SAFE", AnsiColor::Blue),
+        "lost" => ("LOST", AnsiColor::White),
         _ => ("?", AnsiColor::White),
     };
     let text = if background == AnsiColor::Blue || background == AnsiColor::Red {

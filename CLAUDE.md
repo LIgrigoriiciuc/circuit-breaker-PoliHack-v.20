@@ -29,6 +29,7 @@ circuit-breaker/
 │   ├── approvals.rs   # pending approvals and maintenance windows
 │   ├── coordinator.rs # budgets, leases, recovery check
 │   ├── config.rs      # owner-set limits: validation and change log
+│   ├── field.rs       # networked mode: Modbus TCP client to the controllers
 │   ├── honeypot.rs    # fake controller login page + graduated response
 │   ├── normal.rs      # background generator of legitimate contractor work
 │   └── api.rs         # HTTP handlers
@@ -90,6 +91,16 @@ Input registers (function 4):
 | 3 | sim: true temperature | °C ×100; not something real hardware could offer |
 
 Unknown unit → exception 0x0B; bad address → 0x02; flag value above 1 → 0x03; other functions → 0x01.
+
+### Networked mode (field.rs)
+`cargo run -p server -- --mode networked --controllers <host:port>`. Without those flags the server is the single-process simulation, unchanged.
+- One task owns the Modbus connection: every 500 ms it reads all 20 units into the same state the simulation fills, then runs the same recovery checks, daily count and normal operations. Allowed changes are written to the holding registers immediately.
+- The reply `allow` means the gate accepted the change; the write follows. A failed write is logged (`controller_unreachable` / `write_failed`) and any capacity charged stays counted.
+- The sample counter tells how many physics ticks a poll covers (0, 1 or 2 in practice); the per-tick spoof limit, defrost window and recovery count scale with it.
+- A store that can't be read or written is **unavailable**: `"available": false` on that store in `/api/state` (the field is absent otherwise), sensitive changes and approvals are refused with `controller_unreachable` (also with the defense off; routine work retries), nothing is released, and the daily count keeps using the last reading. Harmless changes are still logged as allowed.
+- New event kinds: `controller_unreachable`, `controller_restored` (`actor: "system"`; `store_id` null when several stores).
+- Spoof, outside temperature, unlock and reset are simulation controls; the server writes them into the controllers' `sim` registers.
+- The gate does not detect writes made to a controller by someone else: keeping others off that network is what protects it.
 
 ## The gate: 7 checks (gate.rs), in this order
 For every `POST /api/command`:
@@ -215,7 +226,7 @@ Counters (routine **defrosts** only): `legit_allowed` got through at the first a
 ```
 Admin actions appear as `kind: "admin"` with `actor: "owner"`; `store_id` is `null` unless the action targets one store (spoof). Events raised by the server itself (`inconsistent_reading`, `safe_mode`) have `actor: "system"` and `actor_type: null`. Rejected admin requests are `blocked` events with `actor: "unknown"`, `actor_type: null`, `store_id: null`. Event ids keep increasing across `/api/admin/reset` (the log is cleared, so clients can keep polling with their last `since`).
 
-`kind` ∈ `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `admin`.
+`kind` ∈ `controller_unreachable`, `controller_restored` (networked mode only), `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `admin`.
 
 **POST /api/command**
 ```json
