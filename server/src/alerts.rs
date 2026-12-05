@@ -175,7 +175,7 @@ mod tests {
 
     use super::*;
     use crate::gate::Command;
-    use crate::{config, coordinator, honeypot, normal, sim};
+    use crate::{config, coordinator, honeypot, normal, test_fleet};
 
     fn defrost(state: &mut AppState, token: &str, store_id: u32) {
         let cmd: Command = serde_json::from_value(json!({
@@ -189,7 +189,7 @@ mod tests {
     fn run(state: &mut AppState, ticks: u64) {
         let mut rng = StdRng::seed_from_u64(1);
         for _ in 0..ticks {
-            sim::tick(state, &mut rng);
+            test_fleet::tick(state, &mut rng);
             coordinator::observe(state);
         }
     }
@@ -387,7 +387,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(7);
         // Two hours of normal operations on a hot day.
         for _ in 0..14_400 {
-            sim::tick(&mut state, &mut rng);
+            test_fleet::tick(&mut state, &mut rng);
             coordinator::observe(&mut state);
             normal::tick(&mut state, &mut rng);
         }

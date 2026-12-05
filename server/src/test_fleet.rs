@@ -1,33 +1,21 @@
-//! The single-process simulation: steps every store with the shared physics
-//! (the `plant` crate) and counts the day's damage.
+//! Test support only: runs the fridges inside the test process, with the same
+//! physics (the `plant` crate) as the controller program, so that tests can
+//! fast-forward minutes in milliseconds. The server itself never does this.
 
 use plant::{Plant, NOISE_C};
 use rand::Rng;
 
+use crate::coordinator;
 use crate::state::{AppState, Store, SAFE_MAX_C};
 
-/// Advances every store by one tick and accumulates warm degree-ticks.
+/// Advances every store by one tick, then the server's clock.
 pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
     let outside = state.outside_temp_c;
     for store in &mut state.stores {
         let noise = rng.random_range(-NOISE_C..=NOISE_C);
         step_store(store, outside, noise);
     }
-    count_tick(state);
-}
-
-/// Moves the server's clock on by one tick and adds that tick's warm
-/// degree-ticks to the day.
-pub fn count_tick(state: &mut AppState) {
-    state.tick += 1;
-    let damage = state
-        .stores
-        .iter()
-        // Warmth during an approved maintenance window was planned.
-        .filter(|s| s.window.is_none())
-        .map(|s| (s.temp_c - SAFE_MAX_C).max(0.0))
-        .sum();
-    state.record_damage(damage);
+    coordinator::count_tick(state);
 }
 
 fn step_store(store: &mut Store, outside_c: f64, noise_c: f64) {

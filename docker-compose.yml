@@ -1,4 +1,4 @@
-# Networked mode: the controllers live on a network that only the gate can reach.
+# The controllers live on a network that only the gate can reach.
 #
 #   docker compose up --build
 #   powershell -File demo/net-check.ps1      (or: sh demo/net-check.sh)
@@ -17,7 +17,7 @@ services:
   # The gate, with the API, the dashboard and the honeypot on port 3000.
   gate:
     image: circuit-breaker
-    command: ["server", "--mode", "networked", "--controllers", "controller:502"]
+    command: ["server", "--controllers", "controller:502"]
     ports:
       - "3000:3000"
     depends_on:

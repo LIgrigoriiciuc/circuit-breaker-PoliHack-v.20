@@ -33,13 +33,13 @@ The common thread: once something holds a valid way in, nothing limits **how muc
    +----------+  +-------------+  | leases, recovery checks      |
                                   +------------------------------+
         |                                     ^
-        v                                     | sensor temp, compressor kW,
+        v  Modbus TCP                         | sensor temp, compressor kW,
    +---------------------------------------+  | defrost flag
-   |  20 SIMULATED STORES (450 kW)         |--+
+   |  20 SIMULATED CONTROLLERS (450 kW)    |--+
    +---------------------------------------+
 ```
 
-By default all of it is one Rust server process on one laptop (see [Networked mode](#networked-mode) for separate controllers). "Offline" gates and a "hacked coordinator" are simulated inside it.
+The gate, coordinator and honeypot are one Rust server program. The stores' controllers are a second program that it reaches over Modbus TCP (see [The controllers](#the-controllers)). "Offline" gates and a "hacked coordinator" are simulated inside the server.
 
 ## How it works
 
@@ -107,9 +107,12 @@ A fake page for an invented controller, "FrostMaster RC-200", at `/honeypot/logi
 Needs Rust (stable).
 
 ```
-cargo run -p server        # listens on port 3000
+cargo run -p controller    # terminal 1: the 20 simulated controllers
+cargo run -p server        # terminal 2: the gate, on port 3000
 cargo build -p cli         # builds the CLI as target/debug/cb
 ```
+
+Or everything in containers: [With Docker](#with-docker-shows-the-network-separation).
 
 Run `target/debug/cb <command>`, or `cargo run -p cli -- <command>`.
 
@@ -134,16 +137,9 @@ The server listens on all network interfaces and uses fixed demo tokens. Run it 
 | `cb heat <celsius>`, `cb unlock`, `cb reset` | weather, owner unlock, fresh start |
 | `cb config show`, `cb config set <key> <value>` | owner's limits: both budgets, setpoint and defrost limits, hard caps |
 
-## Networked mode
+## The controllers
 
-By default the stores are simulated inside the server. In networked mode the controllers are a separate program that speaks **Modbus TCP** (one unit ID per store), and the gate reads and writes them over the network. The controllers are still simulated; the protocol between the two programs is real. The gate checks, budgets, honeypot and API are the same, and `cb` works unchanged.
-
-Run each command in its own terminal:
-
-```
-cargo run -p controller
-cargo run -p server -- --mode networked --controllers 127.0.0.1:5502
-```
+The stores' controllers are a separate program that speaks **Modbus TCP** (one unit ID per store), and the gate reads and writes them over the network. The controllers are simulated; the protocol between the two programs is real. The server looks for them at `127.0.0.1:5502`; use `--controllers <host:port>` for another address.
 
 **If a controller can't be reached**, the server logs it (`controller_unreachable`) and keeps running:
 - The store is shown as unavailable. Sensitive changes and approvals for it are refused, even with the defense off. Harmless changes are still logged as allowed.
@@ -251,9 +247,10 @@ Stopped by the daily budget after **5 stores** in 140 runs, 4 in 57, 6 in 2 and 
 | `server/src/approvals.rs` | approvals and maintenance windows |
 | `server/src/honeypot.rs` | fake controller and graduated response |
 | `server/src/alerts.rs`, `telegram.rs` | owner alerts and optional Telegram messages |
-| `server/src/sim.rs`, `normal.rs` | physics and legitimate background work |
+| `server/src/normal.rs` | simulated legitimate background work |
 | `server/src/api.rs`, `state.rs` | HTTP API and in-memory state |
-| `server/src/config.rs`, `field.rs` | owner's limits; Modbus client for networked mode |
+| `server/src/config.rs`, `field.rs` | owner's limits; the main loop and Modbus link to the controllers |
+| `server/src/test_fleet.rs` | tests only: fridges inside the test process |
 | `plant/` | physics of one store and the Modbus register map |
 | `controller/` | simulated controllers as a Modbus TCP server |
 | `cli/` | the `cb` command |

@@ -205,12 +205,12 @@ mod tests {
 
     use super::*;
     use crate::state::{Event, EventKind};
-    use crate::{coordinator, sim};
+    use crate::{coordinator, test_fleet};
 
     /// Runs the whole background loop, as the server does.
     fn run(state: &mut AppState, rng: &mut StdRng, ticks: u32) {
         for _ in 0..ticks {
-            sim::tick(state, rng);
+            test_fleet::tick(state, rng);
             coordinator::observe(state);
             tick(state, rng);
         }

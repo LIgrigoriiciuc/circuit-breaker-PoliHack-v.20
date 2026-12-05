@@ -22,14 +22,14 @@ circuit-breaker/
 ├── Cargo.toml        # [workspace] members = ["server", "cli", "controller", "plant"]
 ├── CLAUDE.md
 ├── server/src/
-│   ├── main.rs        # startup, router, background sim loop
+│   ├── main.rs        # startup and router
 │   ├── state.rs       # AppState, Store, Event, Budget structs
-│   ├── sim.rs         # physics simulation tick
 │   ├── gate.rs        # the 7 checks, decision logic
 │   ├── approvals.rs   # pending approvals and maintenance windows
 │   ├── coordinator.rs # budgets, leases, recovery check
 │   ├── config.rs      # owner-set limits: validation and change log
-│   ├── field.rs       # networked mode: Modbus TCP client to the controllers
+│   ├── field.rs       # main loop: Modbus TCP link to the controllers
+│   ├── test_fleet.rs  # tests only: fridges inside the test process
 │   ├── honeypot.rs    # fake controller login page + graduated response
 │   ├── alerts.rs      # owner alerts, one per incident
 │   ├── telegram.rs    # optional forwarding of alerts to Telegram
@@ -37,7 +37,7 @@ circuit-breaker/
 │   └── api.rs         # HTTP handlers
 ├── cli/src/main.rs
 ├── plant/src/         # shared physics of one store + Modbus register map
-├── controller/src/    # the controllers as a Modbus TCP server (networked mode)
+├── controller/src/    # the simulated controllers as a Modbus TCP server
 └── web/               # frontend teammate's dashboard (index.html + JS), served at "/"
                        #   fallback.html: minimal backup dashboard at "/fallback.html"
 ```
@@ -57,7 +57,7 @@ circuit-breaker/
 
 **Safe range:** temp_c <= -15.0, i.e. a fixed owner baseline of -18.0 °C + 3.0. Above that = unsafe. The baseline is **not** the store's `setpoint_c`: no remote command can move the safety line. The recovery check and the daily count both use it.
 
-## Simulation (sim.rs), tick every 500 ms
+## Simulation (plant crate, run by the controller), tick every 500 ms
 Simple, believable, not scientific. Example rules (tune freely):
 - If `defrost` is true: compressor off, `temp_c` rises ~0.5 °C per tick (faster when outside is hot).
 - Else if `temp_c > setpoint_c`: compressor on (`compressor_kw = kw * 0.25`), temp falls ~0.3 °C per tick.
@@ -67,8 +67,8 @@ Simple, believable, not scientific. Example rules (tune freely):
 - A defrost ends by itself after the store's defrost duration (default 40 ticks ≈ 20 s; changed with `defrost_duration`).
 - Track **warm degree-ticks** for the daily budget: each tick a store is above safe range adds (temp_c - safe_max), where safe_max is the fixed -15.0 °C.
 
-## Controllers over Modbus TCP (controller binary, networked mode)
-`cargo run -p controller [-- --listen 127.0.0.1:5502]` runs 20 simulated controllers behind one Modbus TCP server: **unit ID = store ID** (1–20). The physics is the same code as the single-process simulation (`plant` crate), one tick every 500 ms. There is no authentication: whoever reaches the port controls the equipment.
+## Controllers over Modbus TCP (controller binary)
+`cargo run -p controller [-- --listen 127.0.0.1:5502]` runs 20 simulated controllers behind one Modbus TCP server: **unit ID = store ID** (1–20). The physics is the `plant` crate, one tick every 500 ms. There is no authentication: whoever reaches the port controls the equipment.
 
 Temperatures and powers are **signed 16-bit hundredths** (-18.00 °C = -1800); durations are ticks; flags are 0/1.
 
@@ -94,8 +94,8 @@ Input registers (function 4):
 
 Unknown unit → exception 0x0B; bad address → 0x02; flag value above 1 → 0x03; other functions → 0x01.
 
-### Networked mode (field.rs)
-`cargo run -p server -- --mode networked --controllers <host:port>`. Without those flags the server is the single-process simulation, unchanged.
+### The server's link to the controllers (field.rs)
+`cargo run -p server [-- --controllers <host:port>]` (default `127.0.0.1:5502`). The server has no fridges of its own: it needs the controllers. (Unit tests run the same physics in-process with `test_fleet.rs`.)
 - One task owns the Modbus connection: every 500 ms it reads all 20 units into the same state the simulation fills, then runs the same recovery checks, daily count and normal operations. Allowed changes are written to the holding registers immediately.
 - The reply `allow` means the gate accepted the change; the write follows. A failed write is logged (`controller_unreachable` / `write_failed`) and any capacity charged stays counted.
 - The sample counter tells how many physics ticks a poll covers (0, 1 or 2 in practice); the per-tick spoof limit, defrost window and recovery count scale with it.
@@ -247,7 +247,7 @@ Counters (routine **defrosts** only): `legit_allowed` got through at the first a
 ```
 Admin actions appear as `kind: "admin"` with `actor: "owner"`; `store_id` is `null` unless the action targets one store (spoof). Events raised by the server itself (`inconsistent_reading`, `safe_mode`) have `actor: "system"` and `actor_type: null`. Rejected admin requests are `blocked` events with `actor: "unknown"`, `actor_type: null`, `store_id: null`. Event ids keep increasing across `/api/admin/reset` (the log is cleared, so clients can keep polling with their last `since`).
 
-`kind` ∈ `controller_unreachable`, `controller_restored` (networked mode only), `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `alert`, `admin`.
+`kind` ∈ `controller_unreachable`, `controller_restored`, `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `alert`, `admin`.
 
 `alert` events are described under Owner alerts above.
 
@@ -363,7 +363,7 @@ cb reset
 Backup / Q&A scenarios: coordinator off, spoofed sensor, honeypot, hacked coordinator, slow attack, approvals.
 
 ## Working rules for Claude Code
-- Implement one build step at a time; after each step make sure `cargo build` and `cargo run -p server` work.
+- Implement one build step at a time; after each step make sure `cargo build` works, and `cargo run -p controller` + `cargo run -p server` run.
 - Do not change the API JSON shapes above without saying so explicitly.
 - Prefer simple, readable code over clever abstractions.
 - Add a few unit tests for the gate decision and budget math (they are the core of the project).

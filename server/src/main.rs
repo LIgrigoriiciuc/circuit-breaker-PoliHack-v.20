@@ -7,39 +7,29 @@ mod field;
 mod gate;
 mod honeypot;
 mod normal;
-mod sim;
 mod state;
 mod telegram;
+/// Fridges inside the test process, so tests can fast-forward time.
+#[cfg(test)]
+mod test_fleet;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use tower_http::services::ServeDir;
 
 use state::{AppState, SharedState};
 
 const ADDR: &str = "0.0.0.0:3000";
-const TICK: Duration = Duration::from_millis(500);
 /// The frontend's folder, resolved at build time so `cargo run` works from any directory.
 const WEB_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../web");
 
 #[derive(Parser)]
 #[command(name = "server", about = "Circuit Breaker server")]
 struct Args {
-    #[arg(long, value_enum, default_value_t = Mode::Single)]
-    mode: Mode,
-    /// Modbus TCP address of the controllers, as host:port (networked mode).
-    #[arg(long, required_if_eq("mode", "networked"))]
-    controllers: Option<String>,
-}
-
-#[derive(Clone, Copy, PartialEq, ValueEnum)]
-enum Mode {
-    /// Everything simulated inside this process.
-    Single,
-    /// The stores are controllers reached over Modbus TCP.
-    Networked,
+    /// Modbus TCP address of the controllers, as host:port.
+    #[arg(long, default_value = "127.0.0.1:5502")]
+    controllers: String,
 }
 
 #[tokio::main]
@@ -56,16 +46,10 @@ async fn main() -> std::io::Result<()> {
         println!("Alerts are also sent to Telegram");
     }
 
-    match (args.mode, args.controllers) {
-        (Mode::Networked, Some(address)) => {
-            let writes = state.lock().unwrap().connect_field();
-            println!("Networked mode: controllers at {address}");
-            tokio::spawn(field::run(state.clone(), address, writes));
-        }
-        _ => {
-            tokio::spawn(sim_loop(state.clone()));
-        }
-    }
+    // The fridges are behind the controllers: read them, judge, write to them.
+    let writes = state.lock().unwrap().connect_field();
+    println!("Controllers at {}", args.controllers);
+    tokio::spawn(field::run(state.clone(), args.controllers, writes));
 
     let routes = api::router(state).fallback_service(ServeDir::new(WEB_DIR));
     let app = api::with_cors(routes);
@@ -73,17 +57,4 @@ async fn main() -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(ADDR).await?;
     println!("Circuit Breaker server listening on http://{ADDR}");
     axum::serve(listener, app).await
-}
-
-/// Advances the simulated fleet forever, one tick every 500 ms.
-async fn sim_loop(state: SharedState) {
-    let mut interval = tokio::time::interval(TICK);
-    loop {
-        interval.tick().await;
-        let mut state = state.lock().unwrap();
-        let mut rng = rand::rng();
-        sim::tick(&mut state, &mut rng);
-        coordinator::observe(&mut state);
-        normal::tick(&mut state, &mut rng);
-    }
 }

@@ -1,7 +1,7 @@
-//! Networked mode: the stores live in controllers reached over Modbus TCP.
+//! The link to the fridges: the stores live in controllers reached over Modbus TCP.
 //!
-//! One task owns the connection. Every 500 ms it reads all stores into the same
-//! `AppState` the single-process simulation fills, then runs the same checks.
+//! One task owns the connection. Every 500 ms it reads all stores into the
+//! `AppState`, then runs the recovery checks and the daily count.
 //! Changes the gate makes are queued and written to the registers at once.
 //! A store that can't be read or written is "unavailable": nothing about it is
 //! released and the gate refuses sensitive changes to it.
@@ -17,7 +17,7 @@ use tokio_modbus::client::{tcp, Context, Reader, Writer};
 use tokio_modbus::slave::{Slave, SlaveContext};
 
 use crate::state::{AppState, EventKind, Recovery, SharedState};
-use crate::{coordinator, gate, normal, sim};
+use crate::{coordinator, gate, normal};
 
 /// How long the controllers get to answer one request.
 const TIMEOUT: Duration = Duration::from_millis(300);
@@ -317,7 +317,7 @@ async fn deliver(state: &SharedState, link: &mut Link, write: Write) {
     );
 }
 
-/// Serves the controllers forever: the networked counterpart of the simulation loop.
+/// The server's main loop: serves the controllers forever.
 pub async fn run(state: SharedState, address: String, mut writes: UnboundedReceiver<Write>) {
     let mut link = Link::new(address);
     let mut interval = tokio::time::interval(Duration::from_millis(TICK_MS));
@@ -331,7 +331,7 @@ pub async fn run(state: SharedState, address: String, mut writes: UnboundedRecei
                 let readings = poll(&mut link).await;
                 let mut state = state.lock().unwrap();
                 absorb(&mut state, readings);
-                sim::count_tick(&mut state);
+                coordinator::count_tick(&mut state);
                 coordinator::observe(&mut state);
                 normal::tick(&mut state, &mut rand::rng());
             }

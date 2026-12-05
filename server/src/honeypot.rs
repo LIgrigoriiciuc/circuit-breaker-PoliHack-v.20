@@ -191,12 +191,12 @@ mod tests {
     use super::*;
     use crate::gate::{Command, Decision};
     use crate::state::Status;
-    use crate::{coordinator, sim};
+    use crate::{coordinator, test_fleet};
 
     fn run(state: &mut AppState, ticks: u64) {
         let mut rng = StdRng::seed_from_u64(1);
         for _ in 0..ticks {
-            sim::tick(state, &mut rng);
+            test_fleet::tick(state, &mut rng);
             coordinator::observe(state);
         }
     }
