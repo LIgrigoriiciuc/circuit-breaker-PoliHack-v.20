@@ -67,7 +67,9 @@ pub struct Store {
     /// Duration asked for by the command that started the current defrost, if any.
     #[serde(skip)]
     pub defrost_override_ticks: Option<u64>,
-    /// Ticks spent in the current defrost.
+    /// Ticks spent in the current defrost. The controllers keep their own count;
+    /// this one belongs to the test fleet.
+    #[cfg(test)]
     #[serde(skip)]
     pub defrost_elapsed_ticks: u64,
     pub status: Status,
@@ -91,8 +93,8 @@ pub struct Store {
     /// Set while the store is part of an approved maintenance window.
     #[serde(skip)]
     pub window: Option<Window>,
-    /// False while the store's controller can't be reached (networked mode).
-    /// Only sent when false, so single-process replies look as before.
+    /// False while the store's controller can't be reached.
+    /// Only sent when false.
     #[serde(skip_serializing_if = "is_true")]
     pub available: bool,
     /// Whether the current outage of the controller has been logged.
@@ -101,8 +103,8 @@ pub struct Store {
     /// Changes queued for the controller and not yet written.
     #[serde(skip)]
     pub pending_writes: u32,
-    /// Physics ticks covered by the readings since they were last judged:
-    /// always 1 in the single-process simulation, 0 if there is nothing new.
+    /// Physics ticks covered by the readings since they were last judged
+    /// (usually 1); 0 if there is nothing new.
     #[serde(skip)]
     pub fresh_ticks: u32,
     /// The controller's sample counter at the last poll.
@@ -224,7 +226,7 @@ pub struct AppState {
     pub tick: u64,
     /// Warm degree-ticks of each of the last `DAY_TICKS` ticks.
     recent_damage: VecDeque<f64>,
-    /// Queue to the controllers in networked mode; `None` in single-process mode.
+    /// Queue to the controllers; `None` only in tests that need no connection.
     field: Option<UnboundedSender<Write>>,
 }
 
@@ -268,8 +270,8 @@ impl AppState {
         }
     }
 
-    /// Switches to networked mode: the stores are unavailable until their
-    /// controllers answer, and changes are queued for them.
+    /// Connects the state to the controllers: the stores are unavailable until
+    /// they answer, and changes are queued for them.
     pub fn connect_field(&mut self) -> UnboundedReceiver<Write> {
         let (sender, receiver) = mpsc::unbounded_channel();
         self.field = Some(sender);
@@ -279,8 +281,8 @@ impl AppState {
         receiver
     }
 
-    /// Queues a change for a store's controller. Does nothing in single-process
-    /// mode, where changing the state is all there is to do.
+    /// Queues a change for a store's controller. Does nothing without a
+    /// connection (tests), where changing the state is all there is to do.
     pub fn send_field(&mut self, store_id: u32, change: Change) {
         let Some(field) = &self.field else { return };
         let Some(store) = self.stores.iter_mut().find(|s| s.id == store_id) else {
@@ -568,6 +570,7 @@ fn new_store(id: u32) -> Store {
         defrost: plant.defrost,
         defrost_duration_ticks: plant.defrost_duration_ticks,
         defrost_override_ticks: plant.defrost_override_ticks,
+        #[cfg(test)]
         defrost_elapsed_ticks: plant.defrost_elapsed_ticks,
         status: Status::Ok,
         lease_kw: hard_cap_kw,

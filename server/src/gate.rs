@@ -20,7 +20,7 @@ pub const BUDGET_FULL: &str = "budget_full";
 pub const DAILY_FULL: &str = "daily_budget_full";
 /// Reason given while a store is busy with an approved maintenance job.
 pub const IN_MAINTENANCE: &str = "maintenance_in_progress";
-/// Reason given while a store's controller can't be reached (networked mode).
+/// Reason given while a store's controller can't be reached.
 pub const UNREACHABLE: &str = "controller_unreachable";
 /// Reasons given while the coordinator is offline.
 const LEASE_EXCEEDED: &str = "lease_exceeded";
@@ -659,7 +659,10 @@ pub fn apply(
         "defrost" => {
             if let Some(v) = value.as_bool() {
                 store.defrost = v;
-                store.defrost_elapsed_ticks = 0;
+                #[cfg(test)]
+                {
+                    store.defrost_elapsed_ticks = 0;
+                }
                 store.defrost_override_ticks = duration_ticks.filter(|_| v);
                 change = Some(Change::Defrost {
                     on: v,
@@ -675,7 +678,7 @@ pub fn apply(
         }
         _ => {}
     }
-    // In networked mode the controller is the real thing: write it there.
+    // The controller is the real thing: the change has to be written there.
     if let Some(change) = change {
         let store_id = store.id;
         state.send_field(store_id, change);

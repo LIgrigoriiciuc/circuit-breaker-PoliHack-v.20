@@ -119,6 +119,9 @@ Identical requests are merged, and each actor can have at most 10 waiting.
 
 ## Engineering
 
+**Where are the simulated fridges?**
+In a separate program, the controller, which the gate reads and writes over Modbus TCP every 500 ms. The server has no fridges of its own: stop the controller and every store shows as unavailable. Only the automated tests run the same physics inside one process, to fast-forward time.
+
 **How is the owner protected?**
 Owner actions need the owner token. Logins are fixed demo tokens (one per actor). A real deployment would use per-person logins with MFA; that is out of scope for the demo. There is also no TLS or rate limiting. This is not production security.
 

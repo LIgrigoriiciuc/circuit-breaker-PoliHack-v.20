@@ -1,6 +1,6 @@
 //! The simulated refrigeration plant: the physics of one store, and the Modbus
-//! register map of its controller. Shared by the server (single-process mode)
-//! and the `controller` binary (networked mode), so both behave the same.
+//! register map of its controller. The `controller` binary runs it; the server
+//! only uses the register map and factory values (and the physics in tests).
 
 pub mod registers;
 

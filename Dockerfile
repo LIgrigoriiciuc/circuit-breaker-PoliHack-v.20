@@ -1,4 +1,4 @@
-# One image for the gate and the controllers (networked mode).
+# One image for the gate and the controllers.
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src

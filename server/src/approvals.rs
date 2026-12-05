@@ -295,7 +295,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::sim;
+    use crate::test_fleet;
 
     fn job(actor: &str, token: &str, stores: &[u32]) -> Command {
         Command {
@@ -337,7 +337,7 @@ mod tests {
     fn run(state: &mut AppState, ticks: u64) {
         let mut rng = StdRng::seed_from_u64(7);
         for _ in 0..ticks {
-            sim::tick(state, &mut rng);
+            test_fleet::tick(state, &mut rng);
             coordinator::observe(state);
         }
     }

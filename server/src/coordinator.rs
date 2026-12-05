@@ -124,7 +124,21 @@ pub enum LeaseError {
     Exceeded,
 }
 
-/// Looks at every store once per simulation tick: flags physically impossible
+/// Moves the server's clock on by one tick and adds that tick's warm
+/// degree-ticks to the day.
+pub fn count_tick(state: &mut AppState) {
+    state.tick += 1;
+    let damage = state
+        .stores
+        .iter()
+        // Warmth during an approved maintenance window was planned.
+        .filter(|s| s.window.is_none())
+        .map(|s| (s.temp_c - SAFE_MAX_C).max(0.0))
+        .sum();
+    state.record_damage(damage);
+}
+
+/// Looks at every store once per tick: flags physically impossible
 /// readings and releases the capacity of stores that really recovered.
 /// Only uses what can be observed: sensor, compressor power, defrost flag and
 /// outside temperature.
@@ -140,7 +154,7 @@ pub fn observe(state: &mut AppState) {
         {
             store.window = None;
         }
-        // Networked mode: nothing new from this controller, nothing to judge.
+        // Nothing new from this controller, nothing to judge.
         if store.fresh_ticks == 0 {
             continue;
         }
@@ -287,12 +301,12 @@ fn track_recovery(store: &mut Store) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim;
+    use crate::test_fleet;
 
     fn run(state: &mut AppState, ticks: u32) {
         let mut rng = rand::rng();
         for _ in 0..ticks {
-            sim::tick(state, &mut rng);
+            test_fleet::tick(state, &mut rng);
             observe(state);
         }
     }
