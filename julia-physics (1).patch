@@ -1,0 +1,108 @@
+diff --git a/server/src/coordinator.rs b/server/src/coordinator.rs
+index 439cb39..5736991 100644
+--- a/server/src/coordinator.rs
++++ b/server/src/coordinator.rs
+@@ -21,6 +21,10 @@ const MAX_TICK_DROP_C: f64 = 0.5;
+ /// A defrost warms a store by at least 0.5 °C per tick, so over this many
+ /// defrost ticks the sensor must rise by at least `MIN_DEFROST_RISE_C`.
+ const DEFROST_WINDOW_TICKS: u32 = 5;
++/// With the compressor off and no defrost, a store drifts about 0.05 °C per
++/// tick, so over this many ticks the sensor must rise by `MIN_IDLE_RISE_C`.
++const IDLE_WINDOW_TICKS: u32 = 30;
++const MIN_IDLE_RISE_C: f64 = 0.5;
+ const MIN_DEFROST_RISE_C: f64 = 1.0;
+ /// This close to the outside temperature a defrosting store stops warming.
+ const OUTSIDE_MARGIN_C: f64 = 2.0;
+@@ -200,6 +204,11 @@ fn check_reading(store: &mut Store, outside_c: f64) -> Option<String> {
+     let off_drop = drop_while_off(store);
+     let defrost_rise = previous.and_then(|p| judge_defrost_rise(store, p, outside_c));
+ 
++    if let Some(rise) = judge_idle_rise(store).filter(|&r| r < MIN_IDLE_RISE_C) {
++        return Some(format!(
++            "sensor rose only {rise:.1} °C over {IDLE_WINDOW_TICKS} ticks with the compressor off"
++        ));
++    }
+     if let Some(drop) = off_drop.filter(|&d| d > MAX_OFF_DROP_C) {
+         return Some(format!(
+             "sensor fell {drop:.1} °C to {reading:.1} °C with the compressor off"
+@@ -220,6 +229,26 @@ fn check_reading(store: &mut Store, outside_c: f64) -> Option<String> {
+         })
+ }
+ 
++/// Returns how much the sensor rose once the compressor has been off, outside
++/// a defrost, for a full window.
++fn judge_idle_rise(store: &mut Store) -> Option<f64> {
++    if store.compressor_kw > 0.0 || store.defrost {
++        store.recovery.idle_ticks = 0;
++        return None;
++    }
++    let reading = store.sensor_temp_c;
++    let recovery = &mut store.recovery;
++    if recovery.idle_ticks == 0 {
++        recovery.idle_start_c = reading;
++    }
++    recovery.idle_ticks += 1;
++    if recovery.idle_ticks <= IDLE_WINDOW_TICKS {
++        return None;
++    }
++    recovery.idle_ticks = 0;
++    Some(reading - recovery.idle_start_c)
++}
++
+ /// Adds up how much the sensor rises on defrost ticks and returns the total
+ /// once a full window has been seen. The count carries over between defrosts,
+ /// so switching a defrost off and on in short bursts doesn't avoid the check.
+@@ -358,7 +387,8 @@ mod tests {
+         for _ in 0..RECOVERY_TICKS * 3 {
+             observe(&mut state);
+         }
+-        assert_eq!(state.stores[0].status, Status::Recovering);
++        // A sensor that stays flat this long with the compressor off is also flagged.
++        assert_eq!(state.stores[0].status, Status::SafeMode);
+         assert!(state.budget.kw_at_risk > 0.0);
+     }
+ 
+@@ -379,6 +409,28 @@ mod tests {
+         assert!(state.stores[0].temp_c <= SAFE_MAX_C);
+     }
+ 
++    #[test]
++    fn a_flat_sensor_with_the_compressor_off_is_caught() {
++        let mut state = AppState::new();
++        state.stores[0].compressor_kw = 0.0;
++        state.stores[0].sensor_temp_c = -18.0;
++        for _ in 0..=IDLE_WINDOW_TICKS {
++            observe(&mut state);
++        }
++        assert_eq!(state.stores[0].status, Status::SafeMode);
++    }
++
++    #[test]
++    fn normal_drift_with_the_compressor_off_is_accepted() {
++        let mut state = AppState::new();
++        state.stores[0].compressor_kw = 0.0;
++        for step in 0..100 {
++            state.stores[0].sensor_temp_c = -20.0 + 0.05 * f64::from(step);
++            observe(&mut state);
++        }
++        assert_ne!(state.stores[0].status, Status::SafeMode);
++    }
++
+     #[test]
+     fn a_slow_fall_with_the_compressor_off_is_caught_too() {
+         let mut state = AppState::new();
+diff --git a/server/src/state.rs b/server/src/state.rs
+index 0691a7b..70449d6 100644
+--- a/server/src/state.rs
++++ b/server/src/state.rs
+@@ -106,6 +106,10 @@ pub struct Window {
+ /// What the coordinator has observed about a store (see coordinator.rs).
+ #[derive(Debug, Clone, Default)]
+ pub struct Recovery {
++    /// Ticks in a row with the compressor off and no defrost.
++    pub idle_ticks: u32,
++    /// Sensor reading when that stretch started.
++    pub idle_start_c: f64,
+     /// Consecutive ticks with a safe sensor reading and no defrost.
+     pub safe_ticks: u32,
+     /// Whether the compressor drew power during those ticks.
