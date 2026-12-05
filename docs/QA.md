@@ -8,7 +8,7 @@ Short answers, limited to what the code does today. Measurements and their metho
 It limits physical capacity at risk, not requests. A command costs the store's cooling kW (more on a hot day), and the cost is returned only when sensor and compressor data show recovery, not after a timer.
 
 **Why not just use stronger passwords or 2FA?**
-We'd want both, and a real deployment should have them. But they only answer WHO gets in. They don't help when the person who gets in is legitimate: a contractor's laptop that is already logged in and gets taken over, a tired technician who makes a mistake, or an AI agent with a valid session that gets tricked by a poisoned ticket. In October the attackers used weak and default passwords, but the next attack can use a real session. We're the layer after login: whoever gets in can only put a small, fixed amount of cooling at risk.
+We'd want both, and a real deployment should have them. But they only answer WHO gets in. They don't help when the person who gets in is legitimate: a contractor's laptop that is already logged in and gets taken over, a tired technician who makes a mistake, or an AI agent with a valid session that gets tricked by a poisoned ticket. In October the attackers used weak and default passwords, but the next attack can use a real session. We're the layer after login: anyone short of the owner can only put a limited amount of cooling at risk, unless the owner approves more.
 
 **Would it have stopped the 2026 supermarket attacks?**
 We can't claim that. It helps only where the controllers can be reached solely through the gate; a controller exposed directly to the internet bypasses it. Behind the gate, in our simulation, a stolen contractor token gets 6 stores instead of 20.
