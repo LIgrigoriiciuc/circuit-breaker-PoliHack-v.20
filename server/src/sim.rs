@@ -1,0 +1,87 @@
+//! Simplified refrigeration physics: believable, not scientific.
+
+use rand::Rng;
+
+use crate::state::{AppState, Store};
+
+/// Warming per tick while defrosting, at 20 °C outside or cooler.
+const DEFROST_RISE_C: f64 = 0.5;
+/// Extra defrost warming for each degree outside above 20 °C (+30% at 30 °C).
+const HEAT_FACTOR_PER_C: f64 = 0.03;
+const COOLING_C: f64 = 0.3;
+const DRIFT_C: f64 = 0.05;
+const NOISE_C: f64 = 0.02;
+/// Compressor power draw as a share of cooling capacity.
+const COMPRESSOR_SHARE: f64 = 0.25;
+
+/// Advances every store by one tick and accumulates warm degree-ticks.
+pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
+    let outside = state.outside_temp_c;
+    for store in &mut state.stores {
+        let noise = rng.random_range(-NOISE_C..=NOISE_C);
+        step_store(store, outside, noise);
+        // Not yet windowed to 24h; that comes with the daily budget (step 5).
+        state.budget.daily_used += (store.temp_c - store.safe_max_c()).max(0.0);
+    }
+}
+
+fn step_store(store: &mut Store, outside_c: f64, noise_c: f64) {
+    let change = if store.defrost {
+        store.compressor_kw = 0.0;
+        DEFROST_RISE_C * (1.0 + (outside_c - 20.0).max(0.0) * HEAT_FACTOR_PER_C)
+    } else if store.temp_c > store.setpoint_c {
+        store.compressor_kw = store.kw * COMPRESSOR_SHARE;
+        -COOLING_C
+    } else {
+        store.compressor_kw = 0.0;
+        DRIFT_C
+    };
+
+    let mut temp = store.temp_c + change + noise_c;
+    // A defrosting store can't get warmer than the air around it.
+    if store.defrost {
+        temp = temp.min(outside_c.max(store.temp_c));
+    }
+    store.temp_c = temp;
+    store.sensor_temp_c = temp;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn healthy_fleet_stays_safe() {
+        let mut state = AppState::new();
+        let mut rng = rand::rng();
+        for _ in 0..1000 {
+            tick(&mut state, &mut rng);
+        }
+        assert!(state.stores.iter().all(|s| s.temp_c <= s.safe_max_c()));
+        assert_eq!(state.budget.daily_used, 0.0);
+    }
+
+    #[test]
+    fn defrost_stops_compressor_and_warms_store() {
+        let mut state = AppState::new();
+        state.stores[0].defrost = true;
+        let mut rng = rand::rng();
+        for _ in 0..20 {
+            tick(&mut state, &mut rng);
+        }
+        let store = &state.stores[0];
+        assert_eq!(store.compressor_kw, 0.0);
+        assert!(store.temp_c > store.safe_max_c());
+        assert!(state.budget.daily_used > 0.0);
+    }
+
+    #[test]
+    fn warm_store_cools_with_compressor_on() {
+        let mut state = AppState::new();
+        let store = &mut state.stores[0];
+        store.temp_c = -10.0;
+        step_store(store, 30.0, 0.0);
+        assert!(store.temp_c < -10.0);
+        assert_eq!(store.compressor_kw, store.kw * COMPRESSOR_SHARE);
+    }
+}
