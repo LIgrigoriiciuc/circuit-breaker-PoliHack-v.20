@@ -58,6 +58,12 @@ pub struct Event {
 }
 
 #[derive(Deserialize)]
+pub struct LeaseResponse {
+    pub ok: bool,
+    pub event_id: u64,
+}
+
+#[derive(Deserialize)]
 pub struct CommandResponse {
     pub decision: String,
     pub reason: String,
@@ -171,6 +177,15 @@ impl Client {
         self.admin("normal", &json!({ "enabled": enabled }))
     }
 
+    pub fn set_coordinator(&self, online: bool) -> Result<()> {
+        self.admin("coordinator", &json!({ "online": online }))
+    }
+
+    pub fn offer_lease(&self, store_id: u32, lease_kw: f64) -> Result<LeaseResponse> {
+        let body = json!({ "store_id": store_id, "lease_kw": lease_kw });
+        self.send(self.admin_request("hacked_coordinator", &body))
+    }
+
     pub fn spoof(&self, store_id: u32, sensor_temp_c: f64) -> Result<()> {
         let body = json!({ "store_id": store_id, "sensor_temp_c": sensor_temp_c });
         self.admin("spoof", &body)
@@ -185,13 +200,15 @@ impl Client {
     }
 
     fn admin(&self, action: &str, body: &Value) -> Result<()> {
-        let request = self
-            .http
+        self.send::<Value>(self.admin_request(action, body))?;
+        Ok(())
+    }
+
+    fn admin_request(&self, action: &str, body: &Value) -> reqwest::blocking::RequestBuilder {
+        self.http
             .post(self.url(&format!("/api/admin/{action}")))
             .header("X-Token", OWNER_TOKEN)
-            .json(body);
-        self.send::<Value>(request)?;
-        Ok(())
+            .json(body)
     }
 
     fn url(&self, path: &str) -> String {

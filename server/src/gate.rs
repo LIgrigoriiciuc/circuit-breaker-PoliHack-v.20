@@ -1,18 +1,27 @@
 //! Every remote command passes through here. Checks run in the order given in CLAUDE.md.
 //!
 //! Built so far: 1 identity, 2 reach, 3 sensitivity, 4 owner limits, 5 AI scope,
-//! safe mode, 6 budget (at once, online only) and 7 logging. Approval of AI
+//! safe mode, 6 budget (at once, or the store's lease when offline) and 7 logging. Approval of AI
 //! changes on untrusted tickets arrives with approvals (step 9).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::coordinator;
+use crate::coordinator::{self, LeaseError};
 use crate::honeypot::{self, Signal};
 use crate::state::{ActorType, AppState, EventKind, Status, Store};
 
 /// Reason given when the at-once budget has no room.
-pub const BUDGET_FULL: &str = "budget_full";
+const BUDGET_FULL: &str = "budget_full";
+/// Reasons given while the coordinator is offline.
+const LEASE_EXCEEDED: &str = "lease_exceeded";
+const LEASE_EXPIRED: &str = "lease_expired";
+
+/// Whether a refusal only means "no room right now", so the same request can
+/// succeed later.
+pub fn is_out_of_budget(reason: &str) -> bool {
+    [BUDGET_FULL, LEASE_EXCEEDED, LEASE_EXPIRED].contains(&reason)
+}
 
 /// Mock 2FA: one fixed token per actor. The actor type is part of the identity,
 /// so an AI can't skip AI-only checks by calling itself human.
@@ -220,6 +229,9 @@ fn decide(state: &mut AppState, cmd: &Command) -> Verdict {
 
     // 6. Budget left?
     let cost = coordinator::added_cost(state, index);
+    if !state.coordinator_online {
+        return spend_lease(state, index, cmd, cost, what);
+    }
     let total = state.budget.kw_at_risk + cost;
     let limit = state.budget.kw_limit;
     if !coordinator::fits(state, cost) {
@@ -275,6 +287,76 @@ pub fn is_owner_token(token: &str) -> bool {
     CREDENTIALS
         .iter()
         .any(|&(actor, expected, _)| actor == "owner" && expected == token)
+}
+
+/// Check 6 without the coordinator: the gate may use only its own lease.
+fn spend_lease(
+    state: &mut AppState,
+    index: usize,
+    cmd: &Command,
+    cost: f64,
+    what: String,
+) -> Verdict {
+    let store = &state.stores[index];
+    let needed = store.at_risk_kw + cost;
+    let lease = store.lease_kw;
+    match coordinator::lease_covers(state, index, cost) {
+        Err(LeaseError::Expired) => block(
+            LEASE_EXPIRED,
+            format!(
+                "coordinator offline: the lease of store {} has expired",
+                cmd.store_id
+            ),
+        ),
+        Err(LeaseError::Exceeded) => block(
+            LEASE_EXCEEDED,
+            format!(
+                "coordinator offline: {} needs {needed:.1} kW, store {} holds a lease of {lease:.1} kW",
+                cmd.field, cmd.store_id
+            ),
+        ),
+        Ok(()) => {
+            coordinator::mark_at_risk(state, index);
+            apply(&mut state.stores[index], cmd);
+            allow(
+                "within_lease",
+                format!("{what}: coordinator offline, {needed:.1} of {lease:.1} kW lease"),
+            )
+        }
+    }
+}
+
+/// A lease arriving at a gate. The gate checks it against the owner's hard cap
+/// itself and refuses anything above, whoever sends it, even with the defense off.
+/// `None` if there is no such store.
+pub fn offer_lease(state: &mut AppState, store_id: u32, lease_kw: f64) -> Option<(bool, u64)> {
+    let index = state.stores.iter().position(|s| s.id == store_id)?;
+    let cap = state.stores[index].hard_cap_kw;
+    let acceptable = (0.0..=cap).contains(&lease_kw);
+    let event_id = if acceptable {
+        let expires = state.tick + coordinator::LEASE_TICKS;
+        let store = &mut state.stores[index];
+        store.lease_kw = lease_kw;
+        store.lease_expires_tick = expires;
+        state.log_event(
+            EventKind::Admin,
+            "coordinator",
+            None,
+            Some(store_id),
+            "lease_granted",
+            format!("gate accepted a lease of {lease_kw:.1} kW (hard cap {cap:.1} kW)"),
+        )
+    } else {
+        state.log_event(
+            EventKind::LeaseRefused,
+            "coordinator",
+            None,
+            Some(store_id),
+            "above_hard_cap",
+            format!("gate refused a lease of {lease_kw:.1} kW: its hard cap is {cap:.1} kW"),
+        )
+    };
+    Some((acceptable, event_id))
 }
 
 fn authenticated(cmd: &Command) -> bool {
@@ -710,6 +792,91 @@ mod tests {
         let harmless = ion(1, "display_brightness", json!(3));
         assert_decision(&mut state, &harmless, Decision::Allow, "harmless_field");
         assert_decision(&mut state, &defrost(2), Decision::Allow, "within_budget");
+    }
+
+    fn offline() -> AppState {
+        let mut state = AppState::new();
+        state.set_coordinator(false);
+        state
+    }
+
+    #[test]
+    fn offline_a_store_can_spend_only_its_own_lease() {
+        let mut state = offline();
+        // Store 2: 10 kW, 15 kW at 30 °C, inside its 25 kW lease.
+        assert_decision(&mut state, &defrost(2), Decision::Allow, "within_lease");
+        // Store 1 has no lease at all, although the fleet budget is nearly empty.
+        assert_decision(&mut state, &defrost(1), Decision::Block, "lease_exceeded");
+        assert!(!state.stores[0].defrost);
+        // Store 6 in hot weather needs more than its lease.
+        state.outside_temp_c = 55.0;
+        assert_decision(&mut state, &defrost(6), Decision::Block, "lease_exceeded");
+    }
+
+    #[test]
+    fn offline_harmless_changes_and_ending_a_defrost_still_work() {
+        let mut state = AppState::new();
+        handle(&mut state, &defrost(1));
+        state.set_coordinator(false);
+        let language = ion(3, "display_language", json!("ro"));
+        assert_decision(&mut state, &language, Decision::Allow, "harmless_field");
+        let stop = ion(1, "defrost", json!(false));
+        assert_decision(&mut state, &stop, Decision::Allow, "no_added_risk");
+    }
+
+    #[test]
+    fn offline_an_already_counted_store_still_needs_a_lease() {
+        let mut state = AppState::new();
+        handle(&mut state, &defrost(1));
+        state.set_coordinator(false);
+        assert_decision(&mut state, &defrost(1), Decision::Block, "lease_exceeded");
+    }
+
+    #[test]
+    fn going_offline_cannot_push_the_fleet_over_its_limit() {
+        let mut state = AppState::new();
+        for id in 1..=10 {
+            handle(&mut state, &defrost(id)); // 90 of 100 kW
+        }
+        state.set_coordinator(false);
+        for id in 11..=20 {
+            handle(
+                &mut state,
+                &Command {
+                    actor: "contractor_ana".into(),
+                    token: "tok-ana".into(),
+                    ..defrost(id)
+                },
+            );
+        }
+        assert!(state.budget.kw_at_risk <= state.budget.kw_limit + 1e-9);
+    }
+
+    #[test]
+    fn an_expired_lease_refuses_risky_commands() {
+        let mut state = offline();
+        state.tick = coordinator::LEASE_TICKS;
+        assert_decision(&mut state, &defrost(2), Decision::Block, "lease_expired");
+    }
+
+    #[test]
+    fn a_lease_above_the_hard_cap_is_refused_whoever_asks() {
+        let mut state = AppState::new();
+        for defense in [true, false] {
+            state.defense_enabled = defense;
+            for (id, lease) in [(1, 500.0), (1, 0.1), (2, 25.1), (2, -1.0), (2, f64::NAN)] {
+                let before = state.stores[id as usize - 1].lease_kw;
+                let (accepted, _) = offer_lease(&mut state, id, lease).unwrap();
+                assert!(!accepted, "store {id}, {lease} kW");
+                assert_eq!(state.stores[id as usize - 1].lease_kw, before);
+            }
+        }
+        assert!(state
+            .events
+            .iter()
+            .all(|e| e.kind == EventKind::LeaseRefused));
+        assert_eq!(offer_lease(&mut state, 2, 25.0).map(|r| r.0), Some(true));
+        assert_eq!(offer_lease(&mut state, 99, 1.0), None);
     }
 
     #[test]

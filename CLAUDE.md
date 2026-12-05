@@ -104,6 +104,12 @@ If `defense_enabled == false`: skip checks 2–6 and allow everything (used for 
 - **Lease expiry never forgets risk:** a store still at risk keeps its kW counted until physics-checked recovery.
 - A gate must refuse any lease bigger than its `hard_cap_kw`, whoever asks (demo: "hacked coordinator" scenario).
 
+Details as built:
+- While online, the coordinator re-grants leases every tick: a store's lease is what it already has at risk plus room taken from the **unused** fleet budget (in store order), never above its hard cap. So `lease_kw` in `/api/state` shrinks as the budget fills, and going offline can't push the fleet past `kw_limit`.
+- Offline, a risky command is allowed only if everything the store then has at risk fits its lease (`within_lease`, else `lease_exceeded`). A lease lasts 120 s without renewal, then `lease_expired` and `lease_kw` = 0. Counted risk stays until physics-checked recovery, which keeps working offline. Harmless changes and `defrost: false` still work.
+- Routine work refused for lack of a lease is retried like `budget_full`.
+- `POST /api/admin/hacked_coordinator` always replies 200: `{ "ok": true, "event_id" }` if the lease is within the hard cap (applied, `admin` / `lease_granted`), otherwise `{ "ok": false, "reason": "above_hard_cap", "event_id" }` and a `lease_refused` event (`actor: "coordinator"`, `actor_type: null`). The cap is enforced even with the defense off.
+
 ## Safe mode
 - Safe mode **never turns equipment off.** It only blocks remote changes to sensitive fields on that store. The simulation keeps running normally.
 - Budget in safe mode: after an `inconsistent_reading` the store's sensor is distrusted and its kW stays counted until unlock. Safe mode from the honeypot keeps the physics checks running, so a real recovery still releases the kW (other stores are not starved).
@@ -214,7 +220,7 @@ cb attack spoof --store 1    # stolen tok-ion defrosts, then a fake "-18°C, all
 cb honeypot                  # honeypot login + sensitive change
 cb ai poisoned-ticket        # AI agent: ticket about store 12, tries all stores
 cb ai trap-tool              # AI agent calls force_defrost_all_sites
-cb hacked-coordinator        # coordinator tries to give store 1 a huge lease
+cb hacked-coordinator        # coordinator tries to give store 1 a huge lease (--store, --kw)
 cb approve <id> | cb deny <id>
 cb defense on|off
 cb normal on|off             # background legitimate contractor work (on by default)
