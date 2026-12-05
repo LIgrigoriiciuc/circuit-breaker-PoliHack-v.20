@@ -43,7 +43,16 @@ fn step_store(store: &mut Store, outside_c: f64, noise_c: f64) {
         temp = temp.min(outside_c.max(store.temp_c));
     }
     store.temp_c = temp;
-    store.sensor_temp_c = temp;
+    store.sensor_temp_c = store.spoof_c.unwrap_or(temp);
+
+    // The controller ends a defrost by itself once its duration is up.
+    if store.defrost {
+        store.defrost_elapsed_ticks += 1;
+        if store.defrost_elapsed_ticks >= store.defrost_duration_ticks {
+            store.defrost = false;
+            store.defrost_elapsed_ticks = 0;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -85,6 +94,31 @@ mod tests {
         }
         assert!(state.stores[0].temp_c > SAFE_MAX_C);
         assert!(state.budget.daily_used > 0.0);
+    }
+
+    #[test]
+    fn defrost_ends_after_its_duration() {
+        let mut state = AppState::new();
+        let store = &mut state.stores[0];
+        store.defrost = true;
+        store.defrost_duration_ticks = 3;
+        for _ in 0..2 {
+            step_store(store, 30.0, 0.0);
+        }
+        assert!(store.defrost);
+        step_store(store, 30.0, 0.0);
+        assert!(!store.defrost);
+    }
+
+    #[test]
+    fn spoof_replaces_the_sensor_reading_only() {
+        let mut state = AppState::new();
+        let store = &mut state.stores[0];
+        store.temp_c = -5.0;
+        store.spoof_c = Some(-18.0);
+        step_store(store, 30.0, 0.0);
+        assert_eq!(store.sensor_temp_c, -18.0);
+        assert!(store.temp_c > -6.0);
     }
 
     #[test]

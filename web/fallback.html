@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Circuit Breaker (fallback)</title>
+<style>
+  body { margin: 0; padding: 16px; background: #14171c; color: #e6e8eb; font: 14px system-ui, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 20px 0 8px; }
+  #flags { color: #aab1bb; }
+  #offline { display: none; background: #7a1f1f; padding: 8px 12px; border-radius: 6px; margin: 8px 0; }
+  #stores { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 12px; }
+  .store { aspect-ratio: 1; border-radius: 8px; display: flex; flex-direction: column; align-items: center;
+           justify-content: center; text-align: center; background: #333; color: #111; }
+  .store b { font-size: 16px; }
+  .ok { background: #3fb950; }
+  .at_risk { background: #e5484d; color: #fff; }
+  .recovering { background: #f2c744; }
+  .safe_mode { background: #5b7aa6; color: #fff; }
+  .meter { height: 22px; background: #2a2f37; border-radius: 6px; overflow: hidden; margin: 6px 0; }
+  .meter div { height: 100%; width: 0; background: #3fb950; transition: width .3s; }
+  .meter div.high { background: #f2c744; }
+  .meter div.over { background: #e5484d; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  td { padding: 4px 6px; border-top: 1px solid #2a2f37; vertical-align: top; overflow-wrap: anywhere; }
+  td:nth-child(-n+4) { white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Circuit Breaker: fallback dashboard</h1>
+  <div id="flags">connecting…</div>
+  <div id="offline">Cannot reach the server. Retrying…</div>
+
+  <h2>Cooling capacity at risk</h2>
+  <div class="meter"><div id="meter"></div></div>
+  <div id="budget"></div>
+
+  <div id="stores"></div>
+
+  <h2>Last 10 events</h2>
+  <table><tbody id="events"></tbody></table>
+</main>
+
+<script>
+  // Served by the Circuit Breaker server; opened as a file, it talks to localhost.
+  const API = location.protocol === "file:" ? "http://127.0.0.1:3000" : "";
+  const POLL_MS = 500;
+  const EVENT_COUNT = 10;
+
+  const byId = (id) => document.getElementById(id);
+
+  // Event text can come from an attacker, so it is only ever set as textContent.
+  function element(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  async function getJson(path) {
+    const response = await fetch(API + path, { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    if (!response.ok) throw new Error(response.status);
+    return response.json();
+  }
+
+  function showState(state) {
+    byId("flags").textContent =
+      `outside ${state.outside_temp_c} °C · defense ${state.defense_enabled ? "ON" : "OFF"}` +
+      ` · coordinator ${state.coordinator_online ? "online" : "OFFLINE"}`;
+
+    const b = state.budget;
+    const share = b.kw_limit > 0 ? b.kw_at_risk / b.kw_limit : 0;
+    const meter = byId("meter");
+    meter.style.width = Math.min(share, 1) * 100 + "%";
+    meter.className = share > 1 ? "over" : share > 0.75 ? "high" : "";
+    byId("budget").textContent =
+      `${b.kw_at_risk} / ${b.kw_limit} kW at risk · daily ${b.daily_used} / ${b.daily_limit}`;
+
+    byId("stores").replaceChildren(...state.stores.map((s) => {
+      const square = element("div", undefined, "store " + s.status);
+      square.title = s.name;
+      square.append(
+        element("b", "#" + s.id),
+        element("span", `${s.temp_c.toFixed(1)} °C · ${s.kw} kW`),
+        element("span", s.status.replace("_", " ") + (s.defrost ? " · defrost" : "")),
+      );
+      return square;
+    }));
+  }
+
+  function showEvents(events) {
+    const newestFirst = events.slice(-EVENT_COUNT).reverse();
+    byId("events").replaceChildren(...newestFirst.map((e) => {
+      const row = element("tr");
+      row.append(
+        element("td", e.ts),
+        element("td", e.kind),
+        element("td", e.actor),
+        element("td", e.store_id === null ? "-" : "store " + e.store_id),
+        element("td", `${e.reason}: ${e.detail}`),
+      );
+      return row;
+    }));
+  }
+
+  // The next poll starts only after this one ends, so requests never pile up.
+  async function poll() {
+    try {
+      const [state, events] = await Promise.all([getJson("/api/state"), getJson("/api/events")]);
+      showState(state);
+      showEvents(events);
+      byId("offline").style.display = "none";
+    } catch (error) {
+      console.error(error);
+      byId("offline").style.display = "block";
+    }
+    setTimeout(poll, POLL_MS);
+  }
+
+  poll();
+</script>
+</body>
+</html>

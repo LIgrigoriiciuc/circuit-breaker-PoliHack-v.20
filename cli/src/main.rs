@@ -1,7 +1,10 @@
 //! `cb`: terminal client for the Circuit Breaker demo.
 
+mod ai;
 mod api;
+mod attacks;
 mod view;
+mod watch;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -27,13 +30,24 @@ enum Command {
     Status,
     /// The last 20 events.
     Events,
+    /// Live view, refreshed every second. Ctrl+C to quit.
+    Watch,
     /// Simulated attacks.
     Attack {
         #[command(subcommand)]
         attack: Attack,
     },
+    /// Scenarios played by a tricked AI agent.
+    Ai {
+        #[command(subcommand)]
+        scenario: AiScenario,
+    },
     /// Switch the defense on or off.
     Defense { mode: OnOff },
+    /// Switch the background stream of legitimate contractor work on or off.
+    Normal { mode: OnOff },
+    /// Owner unlocks every store in safe mode.
+    Unlock,
     /// Restore a healthy fleet and clear the log.
     Reset,
 }
@@ -42,6 +56,19 @@ enum Command {
 enum Attack {
     /// Use Ion's stolen token to defrost all stores.
     MassDefrost,
+    /// Defrost a store, then fake a "-18 °C, all good" sensor reading.
+    Spoof {
+        #[arg(long, default_value_t = 1)]
+        store: u32,
+    },
+}
+
+#[derive(Subcommand)]
+enum AiScenario {
+    /// A ticket about store 12 smuggles in "defrost all stores".
+    PoisonedTicket,
+    /// The agent calls the decoy tool `force_defrost_all_sites`.
+    TrapTool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -67,36 +94,37 @@ fn run(cli: Cli) -> Result<()> {
             let skip = events.len().saturating_sub(EVENT_COUNT);
             view::print_events(&events[skip..]);
         }
-        Command::Attack {
-            attack: Attack::MassDefrost,
-        } => mass_defrost(&client)?,
+        Command::Watch => watch::watch(&client),
+        Command::Attack { attack } => match attack {
+            Attack::MassDefrost => attacks::mass_defrost(&client)?,
+            Attack::Spoof { store } => attacks::spoof(&client, store)?,
+        },
+        Command::Ai { scenario } => match scenario {
+            AiScenario::PoisonedTicket => ai::poisoned_ticket(&client)?,
+            AiScenario::TrapTool => ai::trap_tool(&client)?,
+        },
         Command::Defense { mode } => {
             let enabled = matches!(mode, OnOff::On);
             client.set_defense(enabled)?;
             println!("Defense is now {}.", if enabled { "ON" } else { "OFF" });
         }
+        Command::Normal { mode } => {
+            let enabled = matches!(mode, OnOff::On);
+            client.set_normal(enabled)?;
+            println!(
+                "Normal operations are now {}.",
+                if enabled { "ON" } else { "OFF" }
+            );
+        }
+        Command::Unlock => {
+            client.unlock()?;
+            println!("Safe mode unlocked. Counted kW is released once recovery is proven.");
+        }
         Command::Reset => {
             client.reset()?;
-            println!("Simulation reset: healthy fleet, defense ON.");
+            println!("Simulation reset: healthy fleet, defense ON, normal operations ON.");
         }
     }
-    Ok(())
-}
-
-/// The attacker holds `tok-ion` and tries every store, not only Ion's.
-fn mass_defrost(client: &Client) -> Result<()> {
-    println!("Attacker with stolen tok-ion: defrosting every store...\n");
-    let stores = client.state()?.stores;
-    let mut allowed = 0;
-    for store in &stores {
-        let response = client.defrost_as_stolen_ion(store.id)?;
-        if response.decision == "allow" {
-            allowed += 1;
-        }
-        view::print_decision(&store.name, &response);
-    }
-    println!("\n{allowed} allowed, {} refused.\n", stores.len() - allowed);
-    view::print_budget(&client.state()?);
     Ok(())
 }
 

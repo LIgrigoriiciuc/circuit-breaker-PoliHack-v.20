@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 
 pub type Result<T> = std::result::Result<T, String>;
 
+/// Admin endpoints are demo controls and need the owner token.
+const OWNER_TOKEN: &str = "tok-owner";
+
 #[derive(Deserialize)]
 pub struct State {
     pub outside_temp_c: f64,
@@ -15,6 +18,8 @@ pub struct State {
     pub coordinator_online: bool,
     pub budget: Budget,
     pub stores: Vec<Store>,
+    pub legit_allowed: u64,
+    pub legit_blocked: u64,
 }
 
 #[derive(Deserialize)]
@@ -96,13 +101,50 @@ impl Client {
         )
     }
 
+    /// One tool call by the AI agent, made on the strength of `ticket`.
+    pub fn ai_call(&self, store_id: u32, field: &str, ticket: &Value) -> Result<CommandResponse> {
+        self.post(
+            "/api/command",
+            &json!({
+                "actor": "ai_agent",
+                "actor_type": "ai",
+                "token": "tok-ai",
+                "store_id": store_id,
+                "field": field,
+                "value": true,
+                "ticket": ticket,
+            }),
+        )
+    }
+
     pub fn set_defense(&self, enabled: bool) -> Result<()> {
-        self.post::<Value>("/api/admin/defense", &json!({ "enabled": enabled }))?;
-        Ok(())
+        self.admin("defense", &json!({ "enabled": enabled }))
+    }
+
+    pub fn set_normal(&self, enabled: bool) -> Result<()> {
+        self.admin("normal", &json!({ "enabled": enabled }))
+    }
+
+    pub fn spoof(&self, store_id: u32, sensor_temp_c: f64) -> Result<()> {
+        let body = json!({ "store_id": store_id, "sensor_temp_c": sensor_temp_c });
+        self.admin("spoof", &body)
+    }
+
+    pub fn unlock(&self) -> Result<()> {
+        self.admin("unlock", &json!({}))
     }
 
     pub fn reset(&self) -> Result<()> {
-        self.post::<Value>("/api/admin/reset", &json!({}))?;
+        self.admin("reset", &json!({}))
+    }
+
+    fn admin(&self, action: &str, body: &Value) -> Result<()> {
+        let request = self
+            .http
+            .post(self.url(&format!("/api/admin/{action}")))
+            .header("X-Token", OWNER_TOKEN)
+            .json(body);
+        self.send::<Value>(request)?;
         Ok(())
     }
 

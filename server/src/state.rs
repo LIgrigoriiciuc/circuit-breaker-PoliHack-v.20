@@ -1,8 +1,11 @@
 //! Everything the server knows, held in memory.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+
+use crate::normal::NormalOps;
 
 pub type SharedState = Arc<Mutex<AppState>>;
 
@@ -14,6 +17,8 @@ const BASELINE_TEMP_C: f64 = -18.0;
 /// Above this a store is unsafe, whatever its setpoint says.
 pub const SAFE_MAX_C: f64 = BASELINE_TEMP_C + 3.0;
 const DEFAULT_SETPOINT_C: f64 = BASELINE_TEMP_C;
+/// How long a defrost runs before the controller ends it, unless changed remotely.
+const DEFAULT_DEFROST_TICKS: u64 = 40;
 const DEFAULT_OUTSIDE_TEMP_C: f64 = 30.0;
 /// Owner-set "at once" limit.
 const DEFAULT_KW_LIMIT: f64 = 100.0;
@@ -26,7 +31,6 @@ const DEFAULT_DAILY_LIMIT: f64 = 400.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)] // `Recovering` and `SafeMode` arrive with step 4
 pub enum Status {
     Ok,
     AtRisk,
@@ -45,10 +49,17 @@ pub struct Store {
     pub setpoint_c: f64,
     /// What the independent sensor reports.
     #[serde(skip)]
-    #[allow(dead_code)] // read by the recovery check (step 4)
     pub sensor_temp_c: f64,
+    /// Simulated attacker spoof: the sensor reports this instead of `temp_c`.
+    #[serde(skip)]
+    pub spoof_c: Option<f64>,
     pub compressor_kw: f64,
     pub defrost: bool,
+    #[serde(skip)]
+    pub defrost_duration_ticks: u64,
+    /// Ticks spent in the current defrost.
+    #[serde(skip)]
+    pub defrost_elapsed_ticks: u64,
     pub status: Status,
     pub lease_kw: f64,
     pub hard_cap_kw: f64,
@@ -58,6 +69,24 @@ pub struct Store {
     /// This store's share of `budget.kw_at_risk`; 0 if it isn't counted.
     #[serde(skip)]
     pub at_risk_kw: f64,
+    #[serde(skip)]
+    pub recovery: Recovery,
+}
+
+/// What the coordinator has observed about a store (see coordinator.rs).
+#[derive(Debug, Clone, Default)]
+pub struct Recovery {
+    /// Consecutive ticks with a safe sensor reading and no defrost.
+    pub safe_ticks: u32,
+    /// Whether the compressor drew power during those ticks.
+    pub compressor_ran: bool,
+    /// Highest sensor reading since the compressor last stopped.
+    pub off_peak_c: Option<f64>,
+    /// Sensor reading on the previous tick.
+    pub last_reading_c: Option<f64>,
+    /// Defrost ticks since the sensor's rise was last judged, and that rise.
+    pub defrost_ticks: u32,
+    pub defrost_rise_c: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +109,11 @@ pub enum ActorType {
 pub enum EventKind {
     Allowed,
     Blocked,
+    InconsistentReading,
+    SafeMode,
+    ScopeViolation,
+    HoneypotChange,
+    TokenRevoked,
     Admin,
 }
 
@@ -91,7 +125,8 @@ pub struct Event {
     pub ts: String,
     pub kind: EventKind,
     pub actor: String,
-    pub actor_type: ActorType,
+    /// `null` for events raised by the system or by unauthenticated callers.
+    pub actor_type: Option<ActorType>,
     /// `null` for events that aren't about one store.
     pub store_id: Option<u32>,
     pub reason: String,
@@ -111,6 +146,10 @@ pub struct AppState {
     pub events: Vec<Event>,
     /// Survives a reset, so ids are never reused.
     next_event_id: u64,
+    /// Actors whose token no longer works. Only a reset restores them.
+    pub revoked_actors: HashSet<String>,
+    /// Background generator of legitimate work, and its counters.
+    pub normal: NormalOps,
 }
 
 impl AppState {
@@ -138,6 +177,8 @@ impl AppState {
             pending_approvals: Vec::new(),
             events: Vec::new(),
             next_event_id: 1,
+            revoked_actors: HashSet::new(),
+            normal: NormalOps::default(),
         }
     }
 
@@ -147,7 +188,7 @@ impl AppState {
         &mut self,
         kind: EventKind,
         actor: &str,
-        actor_type: ActorType,
+        actor_type: Option<ActorType>,
         store_id: Option<u32>,
         reason: &str,
         detail: String,
@@ -184,6 +225,17 @@ impl AppState {
         self.log_admin(reason, detail)
     }
 
+    /// Owner switch for the background generator of legitimate work.
+    pub fn set_normal(&mut self, enabled: bool) -> u64 {
+        self.normal.set_enabled(enabled);
+        let (reason, detail) = if enabled {
+            ("normal_ops_enabled", "normal operations switched on")
+        } else {
+            ("normal_ops_disabled", "normal operations switched off")
+        };
+        self.log_admin(reason, detail)
+    }
+
     /// Back to a fresh, healthy fleet with the defense on and an empty log.
     pub fn reset(&mut self) -> u64 {
         let next_event_id = self.next_event_id;
@@ -192,12 +244,64 @@ impl AppState {
         self.log_admin("reset", "simulation reset")
     }
 
+    /// Disables an actor's token and cancels anything it has waiting for approval.
+    pub fn revoke_token(&mut self, actor: &str, actor_type: ActorType, reason: &str) -> u64 {
+        self.revoked_actors.insert(actor.to_string());
+        self.pending_approvals.retain(|a| a["actor"] != actor);
+        self.log_event(
+            EventKind::TokenRevoked,
+            actor,
+            Some(actor_type),
+            None,
+            reason,
+            format!("token of {actor} disabled; pending approvals cancelled"),
+        )
+    }
+
+    /// Plants a fake sensor reading (simulated attacker). `None` if there is no such store.
+    pub fn spoof_sensor(&mut self, store_id: u32, sensor_temp_c: f64) -> Option<u64> {
+        let store = self.stores.iter_mut().find(|s| s.id == store_id)?;
+        store.spoof_c = Some(sensor_temp_c);
+        Some(self.log_admin_on(
+            Some(store_id),
+            "sensor_spoof",
+            &format!("simulated attacker: sensor now reports {sensor_temp_c:.1} °C"),
+        ))
+    }
+
+    /// The owner has inspected the safe-mode stores: remote changes are possible
+    /// again and any simulated spoof is gone. Counted kW stays counted until
+    /// recovery is proven afresh.
+    pub fn unlock(&mut self) -> u64 {
+        let mut unlocked = 0;
+        for store in self
+            .stores
+            .iter_mut()
+            .filter(|s| s.status == Status::SafeMode)
+        {
+            store.status = if store.at_risk_kw > 0.0 {
+                Status::AtRisk
+            } else {
+                Status::Ok
+            };
+            store.spoof_c = None;
+            store.sensor_temp_c = store.temp_c;
+            store.recovery = Recovery::default();
+            unlocked += 1;
+        }
+        self.log_admin("unlock", &format!("owner unlocked {unlocked} store(s)"))
+    }
+
     fn log_admin(&mut self, reason: &str, detail: &str) -> u64 {
+        self.log_admin_on(None, reason, detail)
+    }
+
+    fn log_admin_on(&mut self, store_id: Option<u32>, reason: &str, detail: &str) -> u64 {
         self.log_event(
             EventKind::Admin,
             "owner",
-            ActorType::Human,
-            None,
+            Some(ActorType::Human),
+            store_id,
             reason,
             detail.to_string(),
         )
@@ -226,13 +330,17 @@ fn new_store(id: u32) -> Store {
         temp_c,
         setpoint_c: DEFAULT_SETPOINT_C,
         sensor_temp_c: temp_c,
+        spoof_c: None,
         compressor_kw: 0.0,
         defrost: false,
+        defrost_duration_ticks: DEFAULT_DEFROST_TICKS,
+        defrost_elapsed_ticks: 0,
         status: Status::Ok,
         lease_kw: hard_cap_kw,
         hard_cap_kw,
         reachable_by: ["owner", contractor, "ai_agent"].map(String::from).to_vec(),
         at_risk_kw: 0.0,
+        recovery: Recovery::default(),
     }
 }
 
@@ -269,7 +377,7 @@ mod tests {
             state.log_event(
                 EventKind::Allowed,
                 "owner",
-                ActorType::Human,
+                Some(ActorType::Human),
                 Some(1),
                 "test",
                 String::new(),
