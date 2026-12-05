@@ -152,6 +152,16 @@ cargo run -p server -- --mode networked --controllers 127.0.0.1:5502
 
 **The honest limit:** the controllers have no authentication, and the gate does not see writes made directly to them by someone who bypasses it. Those changes are neither checked nor refused. This is why **network separation matters**: only the gate should be able to reach the controllers.
 
+### With Docker (shows the network separation)
+
+```
+docker compose up --build -d
+powershell -ExecutionPolicy Bypass -File demo/net-check.ps1     # or: sh demo/net-check.sh
+docker compose down
+```
+
+Three containers: the controllers on an internal network, the gate on both that and a public network (port 3000), and an attacker on the public network only. The net-check shows that the attacker reaches the gate and the honeypot, but not the controllers. The first build took about 4 minutes on our laptop, downloads included.
+
 ## Demo script
 
 Keep `cb watch` or the dashboard on screen.
