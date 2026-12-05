@@ -211,7 +211,7 @@ Stopped by the daily budget after **5 stores** in 140 runs, 4 in 57, 6 in 2 and 
 ## Known limits
 
 - **An attacker who stays under the budget is slowed, not stopped.** They can still warm several stores, and by using up the budget they also delay honest work.
-- **Only traffic through the gate is protected.** A controller still reachable directly from the internet is not protected at all, and the gate does not detect writes made to it directly.
+- **Only traffic through the gate is protected.** We can't protect a controller that stays directly on the internet. In stores with our box, the October method (scanning the internet for controllers and logging in with default passwords) doesn't work, because the controller is only reachable through the gate. And even a stolen gate login can only put a limited amount of cooling at risk, not hundreds of stores. The gate does not detect writes made to a controller directly.
 - **A fully compromised coordinator while online is not covered.** The only thing the gate enforces on its own is the hard cap on leases.
 - **Spoof checks catch implausible readings, not all spoofing.** A fake that behaves like real cooling passes, and compressor data is trusted.
 - **The daily budget uses the simulation's true temperature.** On real hardware it would depend on sensors that can be wrong or faked.

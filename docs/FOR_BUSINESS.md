@@ -78,7 +78,7 @@ Without any attack (a separate run), all 17,900 routine jobs were completed and 
 
 ## i) What we do NOT do
 
-- **We would not have stopped the October attacks on our own:** those controllers were directly on the internet. We protect only controllers behind our box.
+- **The October attacks:** We can't protect a controller that stays directly on the internet. In stores with our box, the October method (scanning the internet for controllers and logging in with default passwords) doesn't work, because the controller is only reachable through the gate. And even a stolen gate login can only put a limited amount of cooling at risk, not hundreds of stores.
 - **No real login or MFA in the demo.**
 - **No physical security:** someone inside the store is the security company's job.
 - **No full prevention:** an attacker within the budget can still warm several stores.

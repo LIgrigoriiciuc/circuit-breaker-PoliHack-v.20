@@ -11,7 +11,7 @@ It limits physical capacity at risk, not requests. A command costs the store's c
 We'd want both, and a real deployment should have them. But they only answer WHO gets in. They don't help when the person who gets in is legitimate: a contractor's laptop that is already logged in and gets taken over, a tired technician who makes a mistake, or an AI agent with a valid session that gets tricked by a poisoned ticket. In October the attackers used weak and default passwords, but the next attack can use a real session. We're the layer after login: anyone short of the owner can only put a limited amount of cooling at risk, unless the owner approves more.
 
 **Would it have stopped the 2026 supermarket attacks?**
-We can't claim that. It helps only where the controllers can be reached solely through the gate; a controller exposed directly to the internet bypasses it. Behind the gate, in our simulation, a stolen contractor token gets 6 stores instead of 20.
+We can't protect a controller that stays directly on the internet. In stores with our box, the October method (scanning the internet for controllers and logging in with default passwords) doesn't work, because the controller is only reachable through the gate. And even a stolen gate login can only put a limited amount of cooling at risk, not hundreds of stores. Behind the gate, in our simulation, a stolen contractor token gets 6 stores instead of 20.
 
 **Six stores can still spoil. Is that good enough?**
 It is damage limitation. An attacker under the budget is slowed, not stopped. The owner chooses the limit: lower means less damage and more waiting for honest work.
