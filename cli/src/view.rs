@@ -107,6 +107,14 @@ pub fn print_events(events: &[Event]) {
     }
 }
 
+/// A refused call, side by side with the ticket that prompted it.
+pub fn print_blocked_call(call: &str, ticket: &str) {
+    let blocked = paint(color(AnsiColor::Red), "blocked call");
+    let reason = paint(color(AnsiColor::Yellow), "its reason  ");
+    println!("          ┌ {blocked}  {call}");
+    println!("          └ {reason}  {ticket}");
+}
+
 pub fn print_decision(store_name: &str, response: &CommandResponse) {
     let style = match response.decision.as_str() {
         "allow" => color(AnsiColor::Green),

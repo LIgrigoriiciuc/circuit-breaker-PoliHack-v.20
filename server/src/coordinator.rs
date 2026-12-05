@@ -11,6 +11,14 @@ const EPSILON_KW: f64 = 1e-9;
 const RECOVERY_TICKS: u32 = 30;
 /// A sensor can't fall this far while the compressor stays off.
 const MAX_OFF_DROP_C: f64 = 1.0;
+/// Nor this far in a single tick, whatever the compressor does.
+const MAX_TICK_DROP_C: f64 = 1.0;
+/// A defrost warms a store by at least 0.5 °C per tick, so over this many
+/// defrost ticks the sensor must rise by at least `MIN_DEFROST_RISE_C`.
+const DEFROST_WINDOW_TICKS: u32 = 5;
+const MIN_DEFROST_RISE_C: f64 = 1.0;
+/// This close to the outside temperature a defrosting store stops warming.
+const OUTSIDE_MARGIN_C: f64 = 2.0;
 
 pub fn heat_multiplier(outside_c: f64) -> f64 {
     1.0 + (outside_c - 20.0).max(0.0) * HEAT_SLOPE_PER_C
@@ -49,21 +57,22 @@ pub fn mark_at_risk(state: &mut AppState, store_index: usize) {
 
 /// Looks at every store once per simulation tick: flags physically impossible
 /// readings and releases the capacity of stores that really recovered.
-/// Only uses what can be observed: sensor, compressor power and defrost flag.
+/// Only uses what can be observed: sensor, compressor power, defrost flag and
+/// outside temperature.
 pub fn observe(state: &mut AppState) {
     let mut inconsistent = Vec::new();
     let mut released = false;
 
     for store in &mut state.stores {
-        let drop = drop_while_off(store);
+        let finding = check_reading(store, state.outside_temp_c);
         if store.status == Status::SafeMode {
             continue; // nothing is released until the owner unlocks
         }
-        match drop {
-            Some(drop) if state.defense_enabled && drop > MAX_OFF_DROP_C => {
+        match finding {
+            Some(what) if state.defense_enabled => {
                 store.status = Status::SafeMode;
                 store.recovery = Recovery::default();
-                inconsistent.push((store.id, drop, store.sensor_temp_c));
+                inconsistent.push((store.id, what));
             }
             _ => released |= track_recovery(store),
         }
@@ -72,17 +81,14 @@ pub fn observe(state: &mut AppState) {
     if released {
         state.budget.kw_at_risk = state.stores.iter().map(|s| s.at_risk_kw).sum();
     }
-    for (store_id, drop, reading) in inconsistent {
+    for (store_id, what) in inconsistent {
         state.log_event(
             EventKind::InconsistentReading,
             "system",
             None,
             Some(store_id),
             "physically_inconsistent_reading",
-            format!(
-                "physically inconsistent reading: sensor fell {drop:.1} °C to {reading:.1} °C \
-                 with the compressor off; budget not released"
-            ),
+            format!("physically inconsistent reading: {what}; budget not released"),
         );
         state.log_event(
             EventKind::SafeMode,
@@ -93,6 +99,52 @@ pub fn observe(state: &mut AppState) {
             "remote changes to sensitive fields blocked; equipment keeps running".to_string(),
         );
     }
+}
+
+/// Compares this tick's sensor reading with what the equipment could have done.
+/// Returns what is impossible about it, if anything.
+fn check_reading(store: &mut Store, outside_c: f64) -> Option<String> {
+    let reading = store.sensor_temp_c;
+    let previous = store.recovery.last_reading_c.replace(reading);
+    let off_drop = drop_while_off(store);
+    let defrost_rise = previous.and_then(|p| judge_defrost_rise(store, p, outside_c));
+
+    if let Some(drop) = off_drop.filter(|&d| d > MAX_OFF_DROP_C) {
+        return Some(format!(
+            "sensor fell {drop:.1} °C to {reading:.1} °C with the compressor off"
+        ));
+    }
+    if let Some(drop) = previous
+        .map(|p| p - reading)
+        .filter(|&d| d > MAX_TICK_DROP_C)
+    {
+        return Some(format!(
+            "sensor fell {drop:.1} °C to {reading:.1} °C in a single tick"
+        ));
+    }
+    defrost_rise
+        .filter(|&rise| rise < MIN_DEFROST_RISE_C)
+        .map(|rise| {
+            format!("sensor rose only {rise:.1} °C over {DEFROST_WINDOW_TICKS} ticks of defrost")
+        })
+}
+
+/// Adds up how much the sensor rises on defrost ticks and returns the total
+/// once a full window has been seen. The count carries over between defrosts,
+/// so switching a defrost off and on in short bursts doesn't avoid the check.
+fn judge_defrost_rise(store: &mut Store, previous_c: f64, outside_c: f64) -> Option<f64> {
+    if !store.defrost || previous_c >= outside_c - OUTSIDE_MARGIN_C {
+        return None;
+    }
+    let reading = store.sensor_temp_c;
+    let recovery = &mut store.recovery;
+    recovery.defrost_ticks += 1;
+    recovery.defrost_rise_c += reading - previous_c;
+    if recovery.defrost_ticks < DEFROST_WINDOW_TICKS {
+        return None;
+    }
+    recovery.defrost_ticks = 0;
+    Some(std::mem::take(&mut recovery.defrost_rise_c))
 }
 
 /// How far the sensor has fallen since the compressor stopped, if it is still off.
@@ -200,8 +252,9 @@ mod tests {
         }
         state.stores[0].sensor_temp_c = SAFE_MAX_C + 0.1;
         observe(&mut state);
-        state.stores[0].sensor_temp_c = -18.0;
+        state.stores[0].sensor_temp_c = SAFE_MAX_C - 0.5;
         observe(&mut state);
+        assert_eq!(state.stores[0].status, Status::Recovering);
         assert!(state.budget.kw_at_risk > 0.0);
     }
 
@@ -243,6 +296,102 @@ mod tests {
             observe(&mut state);
         }
         assert_eq!(state.stores[0].status, Status::SafeMode);
+    }
+
+    fn assert_caught_and_held(state: &mut AppState) {
+        run(state, 400);
+        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert!(state.budget.kw_at_risk > 0.0);
+        assert_eq!(count(state, EventKind::InconsistentReading), 1);
+    }
+
+    #[test]
+    fn spoof_after_the_defrost_ends_is_caught_with_the_compressor_on() {
+        let mut state = AppState::new();
+        defrost(&mut state, 0);
+        run(&mut state, 50);
+        assert!(!state.stores[0].defrost);
+        assert!(state.stores[0].compressor_kw > 0.0);
+        assert!(state.stores[0].temp_c > SAFE_MAX_C);
+
+        state.spoof_sensor(1, -18.0);
+        run(&mut state, 1);
+        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert_caught_and_held(&mut state);
+    }
+
+    #[test]
+    fn flat_spoof_from_the_start_of_a_defrost_is_caught() {
+        let mut state = AppState::new();
+        run(&mut state, 1);
+        let reading = state.stores[0].sensor_temp_c;
+        defrost(&mut state, 0);
+        state.spoof_sensor(1, reading);
+        run(&mut state, DEFROST_WINDOW_TICKS);
+        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert_caught_and_held(&mut state);
+    }
+
+    #[test]
+    fn short_defrost_bursts_do_not_hide_a_flat_sensor() {
+        let mut state = AppState::new();
+        run(&mut state, 1);
+        state.spoof_sensor(1, state.stores[0].sensor_temp_c);
+        for _ in 0..3 {
+            defrost(&mut state, 0);
+            run(&mut state, DEFROST_WINDOW_TICKS - 1);
+            state.stores[0].defrost = false;
+            run(&mut state, 2);
+        }
+        assert_eq!(state.stores[0].status, Status::SafeMode);
+    }
+
+    #[test]
+    fn repeated_and_unusual_defrosts_raise_no_alarms() {
+        // (outside °C, defrost ticks): slowest warming, the longest the owner
+        // allows, long enough to level off at the outside temperature, and
+        // weather too cold for a defrost to warm anything.
+        for (outside, ticks) in [
+            (20.0, 40),
+            (30.0, 120),
+            (30.0, 400),
+            (45.0, 40),
+            (-16.0, 40),
+            (-30.0, 40),
+        ] {
+            let mut state = AppState::new();
+            state.outside_temp_c = outside;
+            for round in 0..3 {
+                for store in &mut state.stores {
+                    store.defrost = true;
+                    store.defrost_elapsed_ticks = 0;
+                    store.defrost_duration_ticks = ticks;
+                }
+                // Later rounds start while stores are still warm.
+                run(&mut state, ticks as u32 + 60 * round);
+            }
+            run(&mut state, 600);
+            assert_eq!(
+                count(&state, EventKind::InconsistentReading),
+                0,
+                "outside {outside}, {ticks} ticks"
+            );
+        }
+    }
+
+    #[test]
+    fn short_honest_bursts_and_setpoint_changes_raise_no_alarms() {
+        let mut state = AppState::new();
+        for burst in 1..=12 {
+            state.stores[0].defrost = true;
+            state.stores[0].defrost_elapsed_ticks = 0;
+            run(&mut state, burst);
+            state.stores[0].defrost = false;
+            state.stores[1].setpoint_c = if burst % 2 == 0 { -16.0 } else { -30.0 };
+            run(&mut state, 3);
+        }
+        run(&mut state, 600);
+        assert_eq!(count(&state, EventKind::InconsistentReading), 0);
     }
 
     #[test]

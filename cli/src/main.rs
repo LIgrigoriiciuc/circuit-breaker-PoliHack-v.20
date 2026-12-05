@@ -1,5 +1,6 @@
 //! `cb`: terminal client for the Circuit Breaker demo.
 
+mod ai;
 mod api;
 mod attacks;
 mod view;
@@ -33,6 +34,11 @@ enum Command {
         #[command(subcommand)]
         attack: Attack,
     },
+    /// Scenarios played by a tricked AI agent.
+    Ai {
+        #[command(subcommand)]
+        scenario: AiScenario,
+    },
     /// Switch the defense on or off.
     Defense { mode: OnOff },
     /// Owner unlocks every store in safe mode.
@@ -50,6 +56,14 @@ enum Attack {
         #[arg(long, default_value_t = 1)]
         store: u32,
     },
+}
+
+#[derive(Subcommand)]
+enum AiScenario {
+    /// A ticket about store 12 smuggles in "defrost all stores".
+    PoisonedTicket,
+    /// The agent calls the decoy tool `force_defrost_all_sites`.
+    TrapTool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -78,6 +92,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::Attack { attack } => match attack {
             Attack::MassDefrost => attacks::mass_defrost(&client)?,
             Attack::Spoof { store } => attacks::spoof(&client, store)?,
+        },
+        Command::Ai { scenario } => match scenario {
+            AiScenario::PoisonedTicket => ai::poisoned_ticket(&client)?,
+            AiScenario::TrapTool => ai::trap_tool(&client)?,
         },
         Command::Defense { mode } => {
             let enabled = matches!(mode, OnOff::On);

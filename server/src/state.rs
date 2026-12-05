@@ -1,5 +1,6 @@
 //! Everything the server knows, held in memory.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,11 @@ pub struct Recovery {
     pub compressor_ran: bool,
     /// Highest sensor reading since the compressor last stopped.
     pub off_peak_c: Option<f64>,
+    /// Sensor reading on the previous tick.
+    pub last_reading_c: Option<f64>,
+    /// Defrost ticks since the sensor's rise was last judged, and that rise.
+    pub defrost_ticks: u32,
+    pub defrost_rise_c: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +109,9 @@ pub enum EventKind {
     Blocked,
     InconsistentReading,
     SafeMode,
+    ScopeViolation,
+    HoneypotChange,
+    TokenRevoked,
     Admin,
 }
 
@@ -135,6 +144,8 @@ pub struct AppState {
     pub events: Vec<Event>,
     /// Survives a reset, so ids are never reused.
     next_event_id: u64,
+    /// Actors whose token no longer works. Only a reset restores them.
+    pub revoked_actors: HashSet<String>,
 }
 
 impl AppState {
@@ -162,6 +173,7 @@ impl AppState {
             pending_approvals: Vec::new(),
             events: Vec::new(),
             next_event_id: 1,
+            revoked_actors: HashSet::new(),
         }
     }
 
@@ -214,6 +226,20 @@ impl AppState {
         *self = AppState::new();
         self.next_event_id = next_event_id;
         self.log_admin("reset", "simulation reset")
+    }
+
+    /// Disables an actor's token and cancels anything it has waiting for approval.
+    pub fn revoke_token(&mut self, actor: &str, actor_type: ActorType, reason: &str) -> u64 {
+        self.revoked_actors.insert(actor.to_string());
+        self.pending_approvals.retain(|a| a["actor"] != actor);
+        self.log_event(
+            EventKind::TokenRevoked,
+            actor,
+            Some(actor_type),
+            None,
+            reason,
+            format!("token of {actor} disabled; pending approvals cancelled"),
+        )
     }
 
     /// Plants a fake sensor reading (simulated attacker). `None` if there is no such store.

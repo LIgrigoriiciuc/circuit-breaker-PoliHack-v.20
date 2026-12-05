@@ -99,6 +99,22 @@ impl Client {
         )
     }
 
+    /// One tool call by the AI agent, made on the strength of `ticket`.
+    pub fn ai_call(&self, store_id: u32, field: &str, ticket: &Value) -> Result<CommandResponse> {
+        self.post(
+            "/api/command",
+            &json!({
+                "actor": "ai_agent",
+                "actor_type": "ai",
+                "token": "tok-ai",
+                "store_id": store_id,
+                "field": field,
+                "value": true,
+                "ticket": ticket,
+            }),
+        )
+    }
+
     pub fn set_defense(&self, enabled: bool) -> Result<()> {
         self.admin("defense", &json!({ "enabled": enabled }))
     }
