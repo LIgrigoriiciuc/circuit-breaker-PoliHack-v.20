@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ro">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -31,7 +31,7 @@
       line-height: 1.4;
     }
 
-    /* Banner Coordonator Offline */
+    /* Coordinator offline banner */
     #offline-banner {
       display: none;
       background: var(--red);
@@ -50,7 +50,7 @@
       50% { opacity: 0.78; }
     }
 
-    /* Bara de sus - Indicatori */
+    /* Top bar: indicators */
     .topbar {
       display: flex;
       flex-wrap: wrap;
@@ -87,7 +87,7 @@
     }
     .stat-pill span { color: #38bdf8; font-weight: 800; }
 
-    /* Butoane demo proprietar */
+    /* Owner demo buttons */
     .demo-controls {
       display: flex;
       flex-wrap: wrap;
@@ -111,7 +111,7 @@
     .btn-blue { background: var(--blue); }
     .btn-amber { background: #d97706; }
 
-    /* Card Momentul AI */
+    /* The AI moment card */
     #ai-alert-card {
       display: none;
       background: linear-gradient(135deg, #450a0a, #7f1d1d);
@@ -150,7 +150,7 @@
       word-break: break-word;
     }
 
-    /* Layout principal */
+    /* Main layout */
     .main-grid {
       display: grid;
       grid-template-columns: 1.45fr 1fr;
@@ -176,7 +176,7 @@
       align-items: center;
     }
 
-    /* Grila 20 magazine (5x4) */
+    /* Grid of 20 stores (5x4) */
     .stores-grid {
       display: grid;
       grid-template-columns: repeat(5, 1fr);
@@ -222,7 +222,7 @@
       background: rgba(0, 0, 0, 0.35);
     }
 
-    /* Bare buget */
+    /* Budget bars */
     .budget-section { margin-top: 16px; }
     .budget-header {
       display: flex;
@@ -274,7 +274,7 @@
       transition: width 0.25s ease;
     }
 
-    /* Aprobari */
+    /* Approvals */
     #approvals-container {
       display: flex;
       flex-direction: column;
@@ -294,7 +294,7 @@
     .approval-text { font-size: 0.98rem; font-weight: 600; }
     .approval-actions { display: flex; gap: 8px; flex-shrink: 0; }
 
-    /* Feed evenimente */
+    /* Event feed */
     .events-list {
       display: flex;
       flex-direction: column;
@@ -407,24 +407,24 @@
 </head>
 <body>
 
-  <!-- Banner Coordonator Offline -->
-  <div id="offline-banner">⚠️ COORDONATOR OFFLINE ⚠️</div>
+  <!-- Coordinator offline banner -->
+  <div id="offline-banner">⚠️ COORDINATOR OFFLINE ⚠️</div>
 
   <!-- Topbar -->
   <div class="topbar">
     <div class="status-group">
-      <div id="defense-badge" class="badge badge-on">Apărare: ON</div>
-      <div class="stat-pill">🌡️ Exterior: <span id="outside-temp">-- °C</span></div>
+      <div id="defense-badge" class="badge badge-on">Defense: ON</div>
+      <div class="stat-pill">🌡️ Outside: <span id="outside-temp">-- °C</span></div>
       <div class="stat-pill">
-        ✅ Operațiuni legitime: <span id="legit-completed">0</span> finalizate,
-        întârziere medie <span id="legit-delay">0.0</span> s
+        ✅ Legitimate jobs: <span id="legit-completed">0</span> completed,
+        average delay <span id="legit-delay">0.0</span> s
       </div>
     </div>
 
-    <!-- Butoane Demo Proprietar -->
+    <!-- Owner demo buttons -->
     <div class="demo-controls">
-      <button class="btn btn-green" onclick="postAdmin('/api/admin/defense', {enabled: true})">Apărare ON</button>
-      <button class="btn btn-red" onclick="postAdmin('/api/admin/defense', {enabled: false})">Apărare OFF</button>
+      <button class="btn btn-green" onclick="postAdmin('/api/admin/defense', {enabled: true})">Defense ON</button>
+      <button class="btn btn-red" onclick="postAdmin('/api/admin/defense', {enabled: false})">Defense OFF</button>
       <button class="btn btn-blue" onclick="postAdmin('/api/admin/coordinator', {online: true})">Coord ON</button>
       <button class="btn btn-amber" onclick="postAdmin('/api/admin/coordinator', {online: false})">Coord OFF</button>
       <button class="btn" onclick="postAdmin('/api/admin/unlock', {})">Unlock</button>
@@ -442,25 +442,25 @@
   <!-- Card AI Prompt Injection (scope_violation) -->
   <div id="ai-alert-card">
     <div class="ai-header">
-      <div class="ai-title">🛡️ ATAC AI DETECTAT (SCOPE VIOLATION)</div>
-      <button class="btn" onclick="document.getElementById('ai-alert-card').style.display='none'">Închide</button>
+      <div class="ai-title">🛡️ AI ATTACK DETECTED (SCOPE VIOLATION)</div>
+      <button class="btn" onclick="document.getElementById('ai-alert-card').style.display='none'">Close</button>
     </div>
     <div class="ai-subtitle" id="ai-subtitle"></div>
     <div class="ai-detail-box" id="ai-detail"></div>
   </div>
 
   <div class="main-grid">
-    <!-- Stânga: magazine + bugete -->
+    <!-- Left: stores and budgets -->
     <div class="card">
       <div class="card-title">
-        <span>Flotă: 20 magazine</span>
-        <span class="ev-meta" id="conn-status">se conectează…</span>
+        <span>Fleet: 20 stores</span>
+        <span class="ev-meta" id="conn-status">connecting…</span>
       </div>
       <div class="stores-grid" id="stores-grid"></div>
 
       <div class="budget-section">
         <div class="budget-header">
-          <span>Capacitate de răcire la risc (simultan)</span>
+          <span>Cooling capacity at risk (at once)</span>
           <span>
             <span id="kw-text">0 / 0 kW</span>
             <span class="approved-tag" id="approved-tag"></span>
@@ -470,7 +470,7 @@
 
         <div class="daily-wrap">
           <div class="daily-header">
-            <span>Buget zilnic (grade-tick peste limita sigură)</span>
+            <span>Daily budget (degree-ticks above the safe limit)</span>
             <span id="daily-text">0 / 0</span>
           </div>
           <div class="progress-track-sm"><div class="progress-fill-sm" id="daily-fill"></div></div>
@@ -478,15 +478,15 @@
       </div>
     </div>
 
-    <!-- Dreapta: aprobări + evenimente -->
+    <!-- Right: approvals and events -->
     <div class="card">
       <div class="card-title">
-        <span>Aprobări în așteptare</span>
+        <span>Pending approvals</span>
         <span class="ev-meta" id="approval-message"></span>
       </div>
       <div id="approvals-container"></div>
 
-      <div class="card-title"><span>Evenimente</span></div>
+      <div class="card-title"><span>Events</span></div>
       <div class="events-list" id="events-list"></div>
     </div>
   </div>
@@ -498,7 +498,7 @@
   const POLL_MS = 500;
   const MAX_EVENT_ROWS = 100;
 
-  const STATUS_LABEL = { ok: "OK", at_risk: "La risc", recovering: "Recuperare", safe_mode: "Safe mode" };
+  const STATUS_LABEL = { ok: "OK", at_risk: "At risk", recovering: "Recovering", safe_mode: "Safe mode" };
 
   // Event kind → colour of the row in the feed.
   const KIND_CLASS = {
@@ -517,6 +517,7 @@
     honeypot_change: "Honeypot change",
     inconsistent_reading: "Fake sensor reading",
     token_revoked: "Access revoked",
+    settings_changed: "Settings changed",
   };
   const PANEL_ALERTS = 5;
   const MAX_TOASTS = 4;
@@ -559,7 +560,7 @@
       await request("POST", path, body);
     } catch (error) {
       console.error(path, error);
-      alert("Comanda a eșuat: " + error.message);
+      alert("The command failed: " + error.message);
     }
   }
 
@@ -573,7 +574,7 @@
       const reply = await request("POST", "/api/approvals/" + id, { approve });
       // A "block" on approve means it could not be carried out now; the request stays pending.
       byId("approval-message").textContent =
-        approve && reply.decision === "block" ? `#${id} nu poate fi aplicată acum: ${reply.reason}` : "";
+        approve && reply.decision === "block" ? `#${id} can't be applied now: ${reply.reason}` : "";
     } catch (error) {
       byId("approval-message").textContent = `#${id}: ${error.message}`;
     }
@@ -583,7 +584,7 @@
     byId("offline-banner").style.display = state.coordinator_online ? "none" : "block";
 
     const badge = byId("defense-badge");
-    badge.textContent = "Apărare: " + (state.defense_enabled ? "ON" : "OFF");
+    badge.textContent = "Defense: " + (state.defense_enabled ? "ON" : "OFF");
     badge.className = "badge " + (state.defense_enabled ? "badge-on" : "badge-off");
 
     byId("outside-temp").textContent = state.outside_temp_c + " °C";
@@ -593,7 +594,7 @@
     byId("stores-grid").replaceChildren(...state.stores.map((s) => {
       const tile = element("div", undefined, "store-tile store-" + s.status);
       if (highlighted.get(s.id) > Date.now()) tile.classList.add("store-alerted");
-      tile.title = `${s.name} · setpoint ${s.setpoint_c} °C · compresor ${s.compressor_kw} kW` +
+      tile.title = `${s.name} · setpoint ${s.setpoint_c} °C · compressor ${s.compressor_kw} kW` +
         ` · lease ${s.lease_kw} / cap ${s.hard_cap_kw} kW`;
       tile.append(
         element("div", "#" + s.id, "store-id"),
@@ -614,7 +615,7 @@
     fill.style.background = share >= 1 ? "var(--red)" : share > 0.75 ? "var(--yellow)" : "var(--green)";
     byId("kw-text").textContent = `${b.kw_at_risk} / ${b.kw_limit} kW`;
     byId("approved-tag").textContent =
-      b.approved_kw > 0 ? `(din care ${b.approved_kw} kW mentenanță aprobată)` : "";
+      b.approved_kw > 0 ? `(of which ${b.approved_kw} kW approved maintenance)` : "";
 
     const dailyShare = b.daily_limit > 0 ? b.daily_used / b.daily_limit : 0;
     const dailyFill = byId("daily-fill");
@@ -627,20 +628,20 @@
 
   function showApprovals(approvals) {
     if (approvals.length === 0) {
-      byId("approvals-container").replaceChildren(element("div", "Nicio cerere în așteptare.", "ev-meta"));
+      byId("approvals-container").replaceChildren(element("div", "No requests waiting.", "ev-meta"));
       return;
     }
     byId("approvals-container").replaceChildren(...approvals.map((a) => {
       const item = element("div", undefined, "approval-item");
-      const stores = a.store_ids.length === 1 ? "magazinul " + a.store_ids[0] : "magazinele " + a.store_ids.join(", ");
+      const stores = a.store_ids.length === 1 ? "store " + a.store_ids[0] : "stores " + a.store_ids.join(", ");
       const text = element("div", undefined, "approval-text");
       text.append(
-        element("div", `#${a.id} · ${a.actor}: ${a.field} = ${JSON.stringify(a.value)} pe ${stores}`),
+        element("div", `#${a.id} · ${a.actor}: ${a.field} = ${JSON.stringify(a.value)} on ${stores}`),
         element("div", a.reason, "ev-detail"),
       );
-      const approve = element("button", "Aprobă", "btn btn-green");
+      const approve = element("button", "Approve", "btn btn-green");
       approve.onclick = () => answerApproval(a.id, true);
-      const deny = element("button", "Respinge", "btn btn-red");
+      const deny = element("button", "Deny", "btn btn-red");
       deny.onclick = () => answerApproval(a.id, false);
       const actions = element("div", undefined, "approval-actions");
       actions.append(approve, deny);
@@ -651,8 +652,8 @@
 
   function showAiAlert(event) {
     byId("ai-subtitle").textContent =
-      `${event.ts} · ${event.actor}` + (event.store_id === null ? "" : ` → magazinul ${event.store_id}`) +
-      " · tokenul agentului a fost dezactivat";
+      `${event.ts} · ${event.actor}` + (event.store_id === null ? "" : ` → store ${event.store_id}`) +
+      " · the agent's token has been disabled";
     byId("ai-detail").textContent = event.detail;
     byId("ai-alert-card").style.display = "block";
   }
@@ -744,7 +745,7 @@
       const row = element("div", undefined, "event-row " + (KIND_CLASS[e.kind] || ""));
       const top = element("div", undefined, "ev-top");
       const who = e.actor + (e.actor_type ? ` (${e.actor_type})` : "") +
-        (e.store_id === null ? "" : ` · magazin ${e.store_id}`);
+        (e.store_id === null ? "" : ` · store ${e.store_id}`);
       top.append(element("span", e.kind.replaceAll("_", " ").toUpperCase()), element("span", `${e.ts} · ${who}`, "ev-meta"));
       row.append(top, element("div", e.reason, "ev-body"), element("div", e.detail, "ev-detail"));
       list.prepend(row);
@@ -767,7 +768,7 @@
       byId("conn-status").textContent = "live";
     } catch (error) {
       console.error(error);
-      byId("conn-status").textContent = "server indisponibil, se reîncearcă…";
+      byId("conn-status").textContent = "server unavailable, retrying…";
     }
     setTimeout(poll, POLL_MS);
   }
