@@ -1,13 +1,13 @@
 //! Every remote command passes through here. Checks run in the order given in CLAUDE.md.
 //!
-//! Built so far: 1 identity, 2 reach, 3 sensitivity, 4 owner limits,
+//! Built so far: 1 identity, 2 reach, 3 sensitivity, safe mode, 4 owner limits,
 //! 6 budget (at once, online only) and 7 logging. Check 5 (AI scope) is step 8.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::coordinator;
-use crate::state::{ActorType, AppState, EventKind, Store};
+use crate::state::{ActorType, AppState, EventKind, Status, Store};
 
 /// Mock 2FA: one fixed token per actor. The actor type is part of the identity,
 /// so an AI can't skip AI-only checks by calling itself human.
@@ -21,7 +21,8 @@ const CREDENTIALS: [(&str, &str, ActorType); 4] = [
 const HARMLESS_FIELDS: [&str; 2] = ["display_language", "display_brightness"];
 
 /// Owner limits (check 4).
-const MAX_SETPOINT_C: f64 = -15.0;
+/// Kept 1 °C under the safety line, so a store at this setpoint can still recover.
+const MAX_SETPOINT_C: f64 = -16.0;
 const MAX_ALARM_LIMIT_C: f64 = -10.0;
 const MAX_DEFROST_TICKS: u64 = 120;
 
@@ -82,7 +83,7 @@ pub fn handle(state: &mut AppState, cmd: &Command) -> CommandResponse {
     let event_id = state.log_event(
         kind,
         &cmd.actor,
-        cmd.actor_type,
+        Some(cmd.actor_type),
         Some(cmd.store_id),
         verdict.reason,
         verdict.detail,
@@ -128,6 +129,14 @@ fn decide(state: &mut AppState, cmd: &Command) -> Verdict {
         return allow("harmless_field", what);
     }
 
+    // Safe mode blocks every remote change to a sensitive field.
+    if state.stores[index].status == Status::SafeMode {
+        return block(
+            "store_in_safe_mode",
+            format!("{what}: store {} is in safe mode", cmd.store_id),
+        );
+    }
+
     // 4. Within owner limits?
     if let Err((reason, why)) = check_limits(cmd) {
         return block(reason, format!("{what}: {why}"));
@@ -157,6 +166,13 @@ fn decide(state: &mut AppState, cmd: &Command) -> Verdict {
         "within_budget",
         format!("{what}: fleet at {total:.1}/{limit:.0} kW"),
     )
+}
+
+/// Whether this token proves the caller is the owner (used by the admin endpoints).
+pub fn is_owner_token(token: &str) -> bool {
+    CREDENTIALS
+        .iter()
+        .any(|&(actor, expected, _)| actor == "owner" && expected == token)
 }
 
 fn authenticated(cmd: &Command) -> bool {
@@ -217,6 +233,12 @@ fn apply(store: &mut Store, cmd: &Command) {
         "defrost" => {
             if let Some(v) = cmd.value.as_bool() {
                 store.defrost = v;
+                store.defrost_elapsed_ticks = 0;
+            }
+        }
+        "defrost_duration" => {
+            if let Some(v) = cmd.value.as_u64() {
+                store.defrost_duration_ticks = v;
             }
         }
         _ => {}
@@ -319,7 +341,7 @@ mod tests {
     fn owner_limits_are_enforced() {
         let mut state = AppState::new();
         for (field, value, reason) in [
-            ("setpoint", json!(-14.9), "over_owner_limit"),
+            ("setpoint", json!(-15.9), "over_owner_limit"),
             ("setpoint", json!("warm"), "invalid_value"),
             ("alarm_limit", json!(5), "over_owner_limit"),
             ("defrost", json!("yes"), "invalid_value"),
@@ -330,9 +352,9 @@ mod tests {
         }
         assert_eq!(state.budget.kw_at_risk, 0.0);
 
-        let at_limit = ion(1, "setpoint", json!(-15.0));
+        let at_limit = ion(1, "setpoint", json!(-16.0));
         assert_decision(&mut state, &at_limit, Decision::Allow, "within_budget");
-        assert_eq!(state.stores[0].setpoint_c, -15.0);
+        assert_eq!(state.stores[0].setpoint_c, -16.0);
     }
 
     #[test]
@@ -359,7 +381,7 @@ mod tests {
         let stop = ion(1, "defrost", json!(false));
         assert_decision(&mut state, &stop, Decision::Allow, "no_added_risk");
         assert!(!state.stores[0].defrost);
-        // The capacity stays counted until recovery is proven (step 4).
+        // The capacity stays counted until recovery is proven.
         assert_eq!(state.stores[0].status, Status::AtRisk);
     }
 
@@ -384,6 +406,18 @@ mod tests {
         let mut intruder = defrost(1);
         intruder.token = "guess".into();
         assert_decision(&mut state, &intruder, Decision::Block, "invalid_token");
+    }
+
+    #[test]
+    fn safe_mode_blocks_sensitive_changes_only() {
+        let mut state = AppState::new();
+        state.stores[0].status = Status::SafeMode;
+        for cmd in [defrost(1), ion(1, "defrost", json!(false))] {
+            assert_decision(&mut state, &cmd, Decision::Block, "store_in_safe_mode");
+        }
+        let harmless = ion(1, "display_brightness", json!(3));
+        assert_decision(&mut state, &harmless, Decision::Allow, "harmless_field");
+        assert_decision(&mut state, &defrost(2), Decision::Allow, "within_budget");
     }
 
     #[test]

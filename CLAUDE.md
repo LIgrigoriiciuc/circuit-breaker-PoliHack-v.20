@@ -55,7 +55,7 @@ Simple, believable, not scientific. Example rules (tune freely):
 - Else: compressor cycles off (`compressor_kw = 0`) and temp drifts up slowly (~0.05 °C per tick).
 - Small random noise.
 - `sensor_temp_c = temp_c` unless a spoof is active for that store.
-- Optional: auto-end defrost after N ticks unless an attacker set an extreme duration.
+- A defrost ends by itself after the store's defrost duration (default 40 ticks ≈ 20 s; changed with `defrost_duration`).
 - Track **warm degree-ticks** for the daily budget: each tick a store is above safe range adds (temp_c - safe_max), where safe_max is the fixed -15.0 °C.
 
 ## The gate: 7 checks (gate.rs), in this order
@@ -67,7 +67,8 @@ For every `POST /api/command`:
    - harmless: `display_language`, `display_brightness`
    - **unknown fields are treated as sensitive (fail closed)**
    - harmless fields are allowed immediately (still logged).
-4. **Within owner limits?** E.g. setpoint must stay <= -15.0 for freezers.
+4. **Within owner limits?** Setpoint <= -16.0 (1 °C under the safety line, so recovery stays possible), alarm_limit <= -10.0, defrost_duration 1–120 ticks.
+   - Before check 4: a store in safe mode refuses every sensitive change (`store_in_safe_mode`).
 5. **Matches its reason? (AI only)** If `actor_type == "ai"`, the command's `store_id` must equal `ticket.store_id`. Otherwise block with `scope_violation` and **disable that agent's token**. If the ticket source is untrusted (all tickets are untrusted in the MVP), sensitive changes from AI return `needs_approval` (unless approval is disabled for the demo).
 6. **Budget left?** Ask the coordinator (or use the local lease if the coordinator is offline). See below.
 7. **Log it.** Every decision becomes an Event.
@@ -87,7 +88,8 @@ If `defense_enabled == false`: skip checks 2–6 and allow everything (used for 
 
 **Release (physics-checked recovery).**
 - A store's kW is released from Budget 1 only when: `sensor_temp_c` is back in safe range for N consecutive ticks (e.g. 30 ticks ≈ 15 s in demo time) **and** the compressor has been running (`compressor_kw > 0`) during that recovery period.
-- **Inconsistent reading:** if `sensor_temp_c` drops quickly while the compressor has been off the whole time, that is physically inconsistent. Do NOT release budget, mark the event `inconsistent_reading`, put that store in `safe_mode`. Wording: "physically inconsistent reading", never "spoofing proven".
+- While counted, a store is `at_risk` when defrosting or reading unsafe, and `recovering` while the safe ticks are being counted.
+- **Inconsistent reading:** if `sensor_temp_c` falls more than 1.0 °C below its peak while the compressor has been off the whole time, that is physically inconsistent. Do NOT release budget, mark the event `inconsistent_reading`, put that store in `safe_mode` (not checked while the defense is off). Wording: "physically inconsistent reading", never "spoofing proven".
 
 **Leases (offline mode).**
 - When online, the coordinator gives each gate a lease (`lease_kw`) <= its `hard_cap_kw`.
@@ -100,7 +102,7 @@ If `defense_enabled == false`: skip checks 2–6 and allow everything (used for 
 
 ## Safe mode
 - Safe mode **never turns equipment off.** It only blocks remote changes to sensitive fields on that store. The simulation keeps running normally.
-- Unlock: `POST /api/admin/unlock` (owner), logged.
+- Unlock: `POST /api/admin/unlock` (owner), logged. It unlocks every safe-mode store and removes its simulated spoof; counted kW is released only after recovery is proven again.
 
 ## Honeypots + graduated response (honeypot.rs)
 - `GET /honeypot/login` serves a fake controller login page (simple HTML that looks like an old refrigeration controller UI).
@@ -141,7 +143,7 @@ If `defense_enabled == false`: skip checks 2–6 and allow everything (used for 
    "actor_type": "human", "store_id": 2, "reason": "budget_full",
    "detail": "defrost would bring fleet to 150/100 kW" }]
 ```
-Admin actions appear as `kind: "admin"` with `actor: "owner"` and `store_id: null`. Event ids keep increasing across `/api/admin/reset` (the log is cleared, so clients can keep polling with their last `since`).
+Admin actions appear as `kind: "admin"` with `actor: "owner"`; `store_id` is `null` unless the action targets one store (spoof). Events raised by the server itself (`inconsistent_reading`, `safe_mode`) have `actor: "system"` and `actor_type: null`. Rejected admin requests are `blocked` events with `actor: "unknown"`, `actor_type: null`, `store_id: null`. Event ids keep increasing across `/api/admin/reset` (the log is cleared, so clients can keep polling with their last `since`).
 
 `kind` ∈ `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `admin`.
 
@@ -157,6 +159,7 @@ Response: `{ "decision": "allow" | "block" | "needs_approval", "reason": "...", 
 **POST /api/approvals/{id}**: `{ "approve": true }`
 
 **Admin (demo controls)**
+Every `/api/admin/*` request must send the header `X-Token: tok-owner`; otherwise the reply is `401 { "ok": false, "reason": "invalid_token" }`.
 - `POST /api/admin/defense` `{ "enabled": false }`
 - `POST /api/admin/coordinator` `{ "online": false }`
 - `POST /api/admin/outside_temp` `{ "celsius": 30 }`
@@ -183,7 +186,7 @@ cb status                    # fleet table in the terminal + budget line
 cb events                    # last 20 events
 cb attack mass-defrost       # stolen tok-ion → tries to defrost all 20 stores
 cb attack slow               # one store at a time, waiting for recovery (hits daily budget)
-cb attack spoof --store 1    # fake "-18°C, all good" sensor reading
+cb attack spoof --store 1    # stolen tok-ion defrosts, then a fake "-18°C, all good" sensor reading
 cb honeypot                  # honeypot login + sensitive change
 cb ai poisoned-ticket        # AI agent: ticket about store 12, tries all stores
 cb hacked-coordinator        # coordinator tries to give store 1 a huge lease

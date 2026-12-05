@@ -7,11 +7,7 @@ mod state;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::{
-    routing::{get, post},
-    Router,
-};
-use tower_http::{cors::CorsLayer, services::ServeDir};
+use tower_http::services::ServeDir;
 
 use state::{AppState, SharedState};
 
@@ -26,15 +22,8 @@ async fn main() -> std::io::Result<()> {
 
     tokio::spawn(sim_loop(state.clone()));
 
-    let app = Router::new()
-        .route("/api/state", get(api::get_state))
-        .route("/api/command", post(api::post_command))
-        .route("/api/events", get(api::get_events))
-        .route("/api/admin/defense", post(api::post_defense))
-        .route("/api/admin/reset", post(api::post_reset))
-        .fallback_service(ServeDir::new(WEB_DIR))
-        .layer(CorsLayer::permissive())
-        .with_state(state);
+    let routes = api::router(state).fallback_service(ServeDir::new(WEB_DIR));
+    let app = api::with_cors(routes);
 
     let listener = tokio::net::TcpListener::bind(ADDR).await?;
     println!("Circuit Breaker server listening on http://{ADDR}");
@@ -46,6 +35,8 @@ async fn sim_loop(state: SharedState) {
     let mut interval = tokio::time::interval(TICK);
     loop {
         interval.tick().await;
-        sim::tick(&mut state.lock().unwrap(), &mut rand::rng());
+        let mut state = state.lock().unwrap();
+        sim::tick(&mut state, &mut rand::rng());
+        coordinator::observe(&mut state);
     }
 }

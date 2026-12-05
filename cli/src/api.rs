@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 
 pub type Result<T> = std::result::Result<T, String>;
 
+/// Admin endpoints are demo controls and need the owner token.
+const OWNER_TOKEN: &str = "tok-owner";
+
 #[derive(Deserialize)]
 pub struct State {
     pub outside_temp_c: f64,
@@ -97,12 +100,29 @@ impl Client {
     }
 
     pub fn set_defense(&self, enabled: bool) -> Result<()> {
-        self.post::<Value>("/api/admin/defense", &json!({ "enabled": enabled }))?;
-        Ok(())
+        self.admin("defense", &json!({ "enabled": enabled }))
+    }
+
+    pub fn spoof(&self, store_id: u32, sensor_temp_c: f64) -> Result<()> {
+        let body = json!({ "store_id": store_id, "sensor_temp_c": sensor_temp_c });
+        self.admin("spoof", &body)
+    }
+
+    pub fn unlock(&self) -> Result<()> {
+        self.admin("unlock", &json!({}))
     }
 
     pub fn reset(&self) -> Result<()> {
-        self.post::<Value>("/api/admin/reset", &json!({}))?;
+        self.admin("reset", &json!({}))
+    }
+
+    fn admin(&self, action: &str, body: &Value) -> Result<()> {
+        let request = self
+            .http
+            .post(self.url(&format!("/api/admin/{action}")))
+            .header("X-Token", OWNER_TOKEN)
+            .json(body);
+        self.send::<Value>(request)?;
         Ok(())
     }
 

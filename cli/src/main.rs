@@ -1,6 +1,7 @@
 //! `cb`: terminal client for the Circuit Breaker demo.
 
 mod api;
+mod attacks;
 mod view;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -34,6 +35,8 @@ enum Command {
     },
     /// Switch the defense on or off.
     Defense { mode: OnOff },
+    /// Owner unlocks every store in safe mode.
+    Unlock,
     /// Restore a healthy fleet and clear the log.
     Reset,
 }
@@ -42,6 +45,11 @@ enum Command {
 enum Attack {
     /// Use Ion's stolen token to defrost all stores.
     MassDefrost,
+    /// Defrost a store, then fake a "-18 °C, all good" sensor reading.
+    Spoof {
+        #[arg(long, default_value_t = 1)]
+        store: u32,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -67,36 +75,24 @@ fn run(cli: Cli) -> Result<()> {
             let skip = events.len().saturating_sub(EVENT_COUNT);
             view::print_events(&events[skip..]);
         }
-        Command::Attack {
-            attack: Attack::MassDefrost,
-        } => mass_defrost(&client)?,
+        Command::Attack { attack } => match attack {
+            Attack::MassDefrost => attacks::mass_defrost(&client)?,
+            Attack::Spoof { store } => attacks::spoof(&client, store)?,
+        },
         Command::Defense { mode } => {
             let enabled = matches!(mode, OnOff::On);
             client.set_defense(enabled)?;
             println!("Defense is now {}.", if enabled { "ON" } else { "OFF" });
+        }
+        Command::Unlock => {
+            client.unlock()?;
+            println!("Safe mode unlocked. Counted kW is released once recovery is proven.");
         }
         Command::Reset => {
             client.reset()?;
             println!("Simulation reset: healthy fleet, defense ON.");
         }
     }
-    Ok(())
-}
-
-/// The attacker holds `tok-ion` and tries every store, not only Ion's.
-fn mass_defrost(client: &Client) -> Result<()> {
-    println!("Attacker with stolen tok-ion: defrosting every store...\n");
-    let stores = client.state()?.stores;
-    let mut allowed = 0;
-    for store in &stores {
-        let response = client.defrost_as_stolen_ion(store.id)?;
-        if response.decision == "allow" {
-            allowed += 1;
-        }
-        view::print_decision(&store.name, &response);
-    }
-    println!("\n{allowed} allowed, {} refused.\n", stores.len() - allowed);
-    view::print_budget(&client.state()?);
     Ok(())
 }
 

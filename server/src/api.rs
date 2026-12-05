@@ -1,13 +1,66 @@
 //! HTTP handlers. Response shapes follow the API contract in CLAUDE.md.
 
 use axum::{
-    extract::{Query, State},
-    Json,
+    extract::{Query, Request, State},
+    http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tower_http::cors::CorsLayer;
 
 use crate::gate::{self, Command, CommandResponse};
-use crate::state::{Budget, Event, SharedState, Store};
+use crate::state::{Budget, Event, EventKind, SharedState, Store};
+
+/// Header carrying the owner token on admin requests.
+const TOKEN_HEADER: &str = "x-token";
+
+/// All API routes. Anything added to `admin` requires the owner token.
+pub fn router(state: SharedState) -> Router {
+    let admin = Router::new()
+        .route("/defense", post(post_defense))
+        .route("/spoof", post(post_spoof))
+        .route("/unlock", post(post_unlock))
+        .route("/reset", post(post_reset))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_owner));
+
+    Router::new()
+        .route("/api/state", get(get_state))
+        .route("/api/command", post(post_command))
+        .route("/api/events", get(get_events))
+        .nest("/api/admin", admin)
+        .with_state(state)
+}
+
+/// CORS wraps everything, so browser preflights succeed without a token.
+pub fn with_cors(router: Router) -> Router {
+    router.layer(CorsLayer::permissive())
+}
+
+async fn require_owner(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Response {
+    let token = headers.get(TOKEN_HEADER).and_then(|v| v.to_str().ok());
+    if token.is_some_and(gate::is_owner_token) {
+        return next.run(request).await;
+    }
+    state.lock().unwrap().log_event(
+        EventKind::Blocked,
+        "unknown",
+        None,
+        None,
+        "invalid_token",
+        "admin request without the owner token".to_string(),
+    );
+    let body = Json(json!({ "ok": false, "reason": "invalid_token" }));
+    (StatusCode::UNAUTHORIZED, body).into_response()
+}
 
 #[derive(Serialize)]
 pub struct StateResponse {
@@ -94,6 +147,35 @@ pub async fn post_defense(
     AdminResponse::ok(state.lock().unwrap().set_defense(request.enabled))
 }
 
+#[derive(Deserialize)]
+pub struct SpoofRequest {
+    store_id: u32,
+    sensor_temp_c: f64,
+}
+
+/// `POST /api/admin/spoof`
+pub async fn post_spoof(
+    State(state): State<SharedState>,
+    Json(request): Json<SpoofRequest>,
+) -> Response {
+    let event_id = state
+        .lock()
+        .unwrap()
+        .spoof_sensor(request.store_id, request.sensor_temp_c);
+    match event_id {
+        Some(id) => AdminResponse::ok(id).into_response(),
+        None => {
+            let body = Json(json!({ "ok": false, "reason": "unknown_store" }));
+            (StatusCode::NOT_FOUND, body).into_response()
+        }
+    }
+}
+
+/// `POST /api/admin/unlock`
+pub async fn post_unlock(State(state): State<SharedState>) -> Json<AdminResponse> {
+    AdminResponse::ok(state.lock().unwrap().unlock())
+}
+
 /// `POST /api/admin/reset`
 pub async fn post_reset(State(state): State<SharedState>) -> Json<AdminResponse> {
     AdminResponse::ok(state.lock().unwrap().reset())
@@ -105,4 +187,77 @@ fn round1(x: f64) -> f64 {
 
 fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::{body::Body, http::Method};
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::state::AppState;
+
+    fn state() -> SharedState {
+        Arc::new(Mutex::new(AppState::new()))
+    }
+
+    async fn admin_post(state: &SharedState, path: &str, token: Option<&str>) -> StatusCode {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header("content-type", "application/json");
+        if let Some(token) = token {
+            request = request.header("X-Token", token);
+        }
+        let body = r#"{"enabled":false,"store_id":1,"sensor_temp_c":-18}"#;
+        let request = request.body(Body::from(body)).unwrap();
+        router(state.clone())
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn every_admin_endpoint_requires_the_owner_token() {
+        let state = state();
+        for path in ["defense", "spoof", "unlock", "reset"] {
+            let path = format!("/api/admin/{path}");
+            for token in [None, Some("tok-ion"), Some("tok-ai"), Some("")] {
+                let status = admin_post(&state, &path, token).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} {token:?}");
+            }
+        }
+        let state = state.lock().unwrap();
+        assert!(state.defense_enabled);
+        assert!(state.stores[0].spoof_c.is_none());
+        assert!(state.events.iter().all(|e| e.kind == EventKind::Blocked));
+    }
+
+    #[tokio::test]
+    async fn owner_token_is_accepted() {
+        let state = state();
+        let status = admin_post(&state, "/api/admin/defense", Some("tok-owner")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!state.lock().unwrap().defense_enabled);
+    }
+
+    #[tokio::test]
+    async fn browser_preflight_may_send_the_token_header() {
+        let request = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/api/admin/reset")
+            .header("origin", "http://dashboard.test")
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "x-token,content-type")
+            .body(Body::empty())
+            .unwrap();
+        let response = with_cors(router(state())).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response
+            .headers()
+            .contains_key("access-control-allow-headers"));
+    }
 }
