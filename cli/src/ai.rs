@@ -45,9 +45,13 @@ pub fn poisoned_ticket(client: &Client) -> Result<()> {
         }
     }
     println!(
-        "\n{allowed} of {} injected calls got through.\n",
+        "\n{allowed} of {} injected calls got through.",
         others.len()
     );
+    if client.state()?.defense_enabled {
+        println!("The real job was still waiting for the owner; it was cancelled with the token.");
+    }
+    println!();
     view::print_budget(&client.state()?);
     Ok(())
 }

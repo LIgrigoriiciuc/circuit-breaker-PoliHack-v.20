@@ -40,10 +40,25 @@ pub fn added_cost(state: &AppState, store_index: usize) -> f64 {
     }
 }
 
+/// Capacity at risk inside approved maintenance windows: extra budget.
+pub fn approved_kw(state: &AppState) -> f64 {
+    state
+        .stores
+        .iter()
+        .filter(|s| s.window.is_some())
+        // Not `sum`, which gives -0.0 for no windows at all.
+        .fold(0.0, |total, s| total + s.at_risk_kw)
+}
+
+/// Capacity at risk that uses up the owner's fleet limit.
+pub fn counted_kw(state: &AppState) -> f64 {
+    state.budget.kw_at_risk - approved_kw(state)
+}
+
 pub fn fits(state: &AppState, cost_kw: f64) -> bool {
     // A free command still fits when the fleet is already over the limit
     // (possible after running with the defense off).
-    cost_kw == 0.0 || state.budget.kw_at_risk + cost_kw <= state.budget.kw_limit + EPSILON_KW
+    cost_kw == 0.0 || counted_kw(state) + cost_kw <= state.budget.kw_limit + EPSILON_KW
 }
 
 /// Counts the store's capacity as at risk. Does not check the limit: call `fits` first.
@@ -68,7 +83,7 @@ pub fn mark_at_risk(state: &mut AppState, store_index: usize) {
 /// handed out only from the unused fleet budget, in store order, so that going
 /// offline can never push the fleet past its limit.
 pub fn refresh_leases(state: &mut AppState) {
-    let mut unused = (state.budget.kw_limit - state.budget.kw_at_risk).max(0.0);
+    let mut unused = (state.budget.kw_limit - counted_kw(state)).max(0.0);
     let expires = state.tick + LEASE_TICKS;
     for store in &mut state.stores {
         let wanted = (store.hard_cap_kw - store.at_risk_kw).max(0.0);
@@ -117,6 +132,13 @@ pub fn observe(state: &mut AppState) {
     let mut released = false;
 
     for store in &mut state.stores {
+        if store
+            .window
+            .as_ref()
+            .is_some_and(|w| state.tick >= w.expires_tick)
+        {
+            store.window = None;
+        }
         let finding = check_reading(store, state.outside_temp_c);
         if store.sensor_distrusted {
             continue; // nothing is released until the owner unlocks
@@ -125,6 +147,7 @@ pub fn observe(state: &mut AppState) {
             Some(what) if state.defense_enabled => {
                 store.status = Status::SafeMode;
                 store.sensor_distrusted = true;
+                store.window = None;
                 store.recovery = Recovery::default();
                 inconsistent.push((store.id, what));
             }
@@ -247,6 +270,7 @@ fn track_recovery(store: &mut Store) -> bool {
         return false;
     }
     store.at_risk_kw = 0.0;
+    store.window = None;
     store.status = Status::Ok;
     store.recovery.safe_ticks = 0;
     store.recovery.compressor_ran = false;

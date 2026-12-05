@@ -3,7 +3,7 @@
 use anstream::println;
 use anstyle::{AnsiColor, Style};
 
-use crate::api::{CommandResponse, Event, State, Store};
+use crate::api::{Approval, CommandResponse, Event, State, Store};
 
 fn color(c: AnsiColor) -> Style {
     Style::new().fg_color(Some(c.into())).bold()
@@ -90,8 +90,13 @@ pub fn budget_lines(state: &State) -> String {
         count("recovering"),
         count("safe_mode"),
     );
+    let approved = if b.approved_kw > 0.0 {
+        format!(" ({:.1} approved extra)", b.approved_kw)
+    } else {
+        String::new()
+    };
     let budget = format!(
-        "Budget: {:.1} / {:.0} kW at risk | daily {:.1} / {:.0} | outside {:.0} °C | defense {} | coordinator {}",
+        "Budget: {:.1} / {:.0} kW at risk{approved} | daily {:.1} / {:.0} | outside {:.0} °C | defense {} | coordinator {}",
         b.kw_at_risk,
         b.kw_limit,
         b.daily_used,
@@ -108,10 +113,34 @@ pub fn budget_lines(state: &State) -> String {
         state.legit_avg_delay_s,
     );
     let mut lines = format!("{stores}\n{budget}\n{legit}");
+    for approval in &state.pending_approvals {
+        lines.push('\n');
+        lines.push_str(&approval_line(approval));
+    }
     if !state.coordinator_online {
         lines = format!("{}\n{lines}", offline_banner(state));
     }
     lines
+}
+
+/// A request waiting for the owner. Its reason is the requester's own text.
+pub fn approval_line(a: &Approval) -> String {
+    const MAX_REASON_CHARS: usize = 60;
+    let stores: Vec<String> = a.store_ids.iter().map(u32::to_string).collect();
+    let mut reason = clean(&a.reason);
+    if let Some((end, _)) = reason.char_indices().nth(MAX_REASON_CHARS) {
+        reason.truncate(end);
+        reason.push('…');
+    }
+    format!(
+        "{} #{}: {} wants {} = {} on store(s) {}: \"{reason}\"",
+        paint(color(AnsiColor::Yellow), "Waiting for approval"),
+        a.id,
+        clean(&a.actor),
+        clean(&a.field),
+        clean(&a.value.to_string()),
+        stores.join(", "),
+    )
 }
 
 pub fn print_events(events: &[Event]) {

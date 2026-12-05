@@ -5,6 +5,7 @@ mod api;
 mod attacks;
 mod honeypot;
 mod leases;
+mod maintenance;
 mod view;
 mod watch;
 
@@ -44,6 +45,12 @@ enum Command {
         #[command(subcommand)]
         scenario: AiScenario,
     },
+    /// A contractor asks for a defrost window on five stores.
+    Maintenance,
+    /// Owner approves a waiting request.
+    Approve { id: u64 },
+    /// Owner refuses a waiting request.
+    Deny { id: u64 },
     /// Use a stolen token on the fake controller and watch the response.
     Honeypot,
     /// Switch the defense on or off.
@@ -120,6 +127,9 @@ fn run(cli: Cli) -> Result<()> {
             Attack::Slow => attacks::slow(&client)?,
             Attack::Spoof { store } => attacks::spoof(&client, store)?,
         },
+        Command::Maintenance => maintenance::request(&client)?,
+        Command::Approve { id } => maintenance::answer(&client, id, true)?,
+        Command::Deny { id } => maintenance::answer(&client, id, false)?,
         Command::Honeypot => honeypot::visit(&client)?,
         Command::Ai { scenario } => match scenario {
             AiScenario::PoisonedTicket => ai::poisoned_ticket(&client)?,

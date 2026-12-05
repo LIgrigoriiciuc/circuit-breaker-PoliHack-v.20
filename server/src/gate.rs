@@ -1,21 +1,23 @@
 //! Every remote command passes through here. Checks run in the order given in CLAUDE.md.
 //!
-//! Built so far: 1 identity, 2 reach, 3 sensitivity, 4 owner limits, 5 AI scope,
+//! 1 identity, 2 reach, 3 sensitivity, 4 owner limits, 5 AI scope and approval,
 //! safe mode, 6 budgets (per day, then at once or the store's lease when offline)
-//! and 7 logging. Approval of AI
-//! changes on untrusted tickets arrives with approvals (step 9).
+//! and 7 logging.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::approvals::{self, Queued};
 use crate::coordinator::{self, LeaseError};
 use crate::honeypot::{self, Signal};
 use crate::state::{ActorType, AppState, EventKind, Status, Store};
 
 /// Reason given when the at-once budget has no room.
-const BUDGET_FULL: &str = "budget_full";
+pub const BUDGET_FULL: &str = "budget_full";
 /// Reason given when the rolling day's damage has reached the limit.
-const DAILY_FULL: &str = "daily_budget_full";
+pub const DAILY_FULL: &str = "daily_budget_full";
+/// Reason given while a store is busy with an approved maintenance job.
+pub const IN_MAINTENANCE: &str = "maintenance_in_progress";
 /// Reasons given while the coordinator is offline.
 const LEASE_EXCEEDED: &str = "lease_exceeded";
 const LEASE_EXPIRED: &str = "lease_expired";
@@ -23,7 +25,14 @@ const LEASE_EXPIRED: &str = "lease_expired";
 /// Whether a refusal only means "no room right now", so the same request can
 /// succeed later.
 pub fn is_out_of_budget(reason: &str) -> bool {
-    [BUDGET_FULL, DAILY_FULL, LEASE_EXCEEDED, LEASE_EXPIRED].contains(&reason)
+    [
+        BUDGET_FULL,
+        DAILY_FULL,
+        LEASE_EXCEEDED,
+        LEASE_EXPIRED,
+        IN_MAINTENANCE,
+    ]
+    .contains(&reason)
 }
 
 /// Mock 2FA: one fixed token per actor. The actor type is part of the identity,
@@ -53,7 +62,14 @@ pub struct Command {
     pub actor: String,
     pub actor_type: ActorType,
     pub token: String,
+    #[serde(default)]
     pub store_id: u32,
+    /// A job covering several stores, in place of `store_id`.
+    #[serde(default)]
+    pub store_ids: Vec<u32>,
+    /// What the requester says the job is for; shown to the owner.
+    #[serde(default)]
+    pub reason: Option<String>,
     pub field: String,
     pub value: Value,
     /// With `defrost = true`: how long this one defrost lasts. The store keeps
@@ -77,6 +93,7 @@ pub struct Ticket {
 pub enum Decision {
     Allow,
     Block,
+    NeedsApproval,
 }
 
 #[derive(Debug, Serialize)]
@@ -124,14 +141,42 @@ fn block_and_revoke(kind: EventKind, reason: &'static str, detail: String) -> Ve
     }
 }
 
+/// The stores a command is about, sorted and without repeats. `store_ids`
+/// wins over `store_id` when both are sent.
+fn targets(cmd: &Command) -> Vec<u32> {
+    if cmd.store_ids.is_empty() {
+        return vec![cmd.store_id];
+    }
+    let mut ids = cmd.store_ids.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// The store an event is about, if it is about exactly one.
+pub fn single(store_ids: &[u32]) -> Option<u32> {
+    match store_ids {
+        [id] => Some(*id),
+        _ => None,
+    }
+}
+
+/// "store 3" or "stores 1, 2, 3".
+pub fn store_list(store_ids: &[u32]) -> String {
+    let ids: Vec<String> = store_ids.iter().map(u32::to_string).collect();
+    let noun = if ids.len() == 1 { "store" } else { "stores" };
+    format!("{noun} {}", ids.join(", "))
+}
+
 /// Decides on a command, applies it if allowed, and logs the decision (check 7).
 pub fn handle(state: &mut AppState, cmd: &Command) -> CommandResponse {
-    let verdict = decide(state, cmd);
+    let targets = targets(cmd);
+    let verdict = decide(state, cmd, &targets);
     let event_id = state.log_event(
         verdict.kind,
         &cmd.actor,
         Some(cmd.actor_type),
-        Some(cmd.store_id),
+        single(&targets),
         verdict.reason,
         verdict.detail,
     );
@@ -148,7 +193,8 @@ pub fn handle(state: &mut AppState, cmd: &Command) -> CommandResponse {
     }
 }
 
-fn decide(state: &mut AppState, cmd: &Command) -> Verdict {
+/// A request for several stores passes only if it passes for every one of them.
+fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
     let what = format!("{} = {}", cmd.field, cmd.value);
 
     // 1. Who are you? Applies even with the defense off.
@@ -174,24 +220,34 @@ fn decide(state: &mut AppState, cmd: &Command) -> Verdict {
         );
     }
 
-    let Some(index) = state.stores.iter().position(|s| s.id == cmd.store_id) else {
-        return block("unknown_store", format!("no store {}", cmd.store_id));
-    };
+    let mut indices = Vec::with_capacity(targets.len().min(state.stores.len()));
+    for &id in targets {
+        match state.stores.iter().position(|s| s.id == id) {
+            Some(index) => indices.push(index),
+            None => return block("unknown_store", format!("no store {id}")),
+        }
+    }
 
     if !state.defense_enabled {
-        // Still track what is exposed, so the fleet shows red.
-        if is_risky(cmd) {
-            coordinator::mark_at_risk(state, index);
+        for &index in &indices {
+            // Still track what is exposed, so the fleet shows red.
+            if is_risky(cmd) {
+                coordinator::mark_at_risk(state, index);
+            }
+            apply_command(&mut state.stores[index], cmd);
         }
-        apply(&mut state.stores[index], cmd);
         return allow("defense_disabled", format!("{what} applied without checks"));
     }
 
     // 2. Allowed for this store?
-    if !state.stores[index].reachable_by.contains(&cmd.actor) {
+    if let Some(&index) = indices
+        .iter()
+        .find(|&&i| !state.stores[i].reachable_by.contains(&cmd.actor))
+    {
+        let id = state.stores[index].id;
         return block(
             "store_not_reachable",
-            format!("{} may not touch store {}", cmd.actor, cmd.store_id),
+            format!("{} may not touch store {id}", cmd.actor),
         );
     }
 
@@ -206,29 +262,51 @@ fn decide(state: &mut AppState, cmd: &Command) -> Verdict {
     }
 
     // 5. Does an AI's change match its reason? No ticket means no reason.
-    if cmd.actor_type == ActorType::Ai
-        && cmd.ticket.as_ref().map(|t| t.store_id) != Some(cmd.store_id)
-    {
-        return block_and_revoke(
-            EventKind::ScopeViolation,
-            "scope_violation",
-            format!("{what} on store {}{}", cmd.store_id, quote(cmd)),
-        );
+    if cmd.actor_type == ActorType::Ai {
+        let ticket_store = cmd.ticket.as_ref().map(|t| t.store_id);
+        if let Some(&id) = targets.iter().find(|&&id| ticket_store != Some(id)) {
+            return block_and_revoke(
+                EventKind::ScopeViolation,
+                "scope_violation",
+                format!("{what} on store {id}{}", quote(cmd)),
+            );
+        }
     }
 
     // Safe mode blocks every remote change to a sensitive field. It comes after
     // check 5 so that it never hides an agent acting outside its ticket.
-    if state.stores[index].status == Status::SafeMode {
+    if let Some(&index) = indices
+        .iter()
+        .find(|&&i| state.stores[i].status == Status::SafeMode)
+    {
+        let id = state.stores[index].id;
         return block(
             "store_in_safe_mode",
-            format!("{what}: store {} is in safe mode", cmd.store_id),
+            format!("{what}: store {id} is in safe mode"),
         );
     }
 
     if !is_risky(cmd) {
-        apply(&mut state.stores[index], cmd);
+        for &index in &indices {
+            apply_command(&mut state.stores[index], cmd);
+        }
         return allow("no_added_risk", what);
     }
+
+    // An approved window covers the approved job and nothing more, so a stolen
+    // token can't pile free defrosts on top of it. Only the owner may.
+    if cmd.actor != "owner" {
+        if let Some(refusal) = window_refusal(state, cmd, &indices) {
+            return refusal;
+        }
+    }
+
+    // Still check 5: no ticket is trusted yet, so the owner decides on every
+    // sensitive change by an AI. Anyone's job covering several stores too.
+    if cmd.actor_type == ActorType::Ai || targets.len() > 1 {
+        return ask_owner(state, cmd, targets, &indices, what);
+    }
+    let index = indices[0];
 
     // 6. Budget left? First the day's damage, which waiting for recovery can't reset.
     if let Some(refusal) = daily_refusal(state, cmd) {
@@ -238,7 +316,7 @@ fn decide(state: &mut AppState, cmd: &Command) -> Verdict {
     if !state.coordinator_online {
         return spend_lease(state, index, cmd, cost, what);
     }
-    let total = state.budget.kw_at_risk + cost;
+    let total = coordinator::counted_kw(state) + cost;
     let limit = state.budget.kw_limit;
     if !coordinator::fits(state, cost) {
         return block(
@@ -250,11 +328,68 @@ fn decide(state: &mut AppState, cmd: &Command) -> Verdict {
         );
     }
     coordinator::mark_at_risk(state, index);
-    apply(&mut state.stores[index], cmd);
+    apply_command(&mut state.stores[index], cmd);
     allow(
         "within_budget",
         format!("{what}: fleet at {total:.1}/{limit:.0} kW"),
     )
+}
+
+fn window_refusal(state: &AppState, cmd: &Command, indices: &[usize]) -> Option<Verdict> {
+    indices.iter().find_map(|&i| {
+        let store = &state.stores[i];
+        let window = store.window.as_ref()?;
+        Some(block(
+            IN_MAINTENANCE,
+            format!(
+                "{} refused: store {} is in the maintenance window of {}",
+                cmd.field, store.id, window.actor
+            ),
+        ))
+    })
+}
+
+/// Puts the request on the owner's list. Nothing changes until it is approved.
+fn ask_owner(
+    state: &mut AppState,
+    cmd: &Command,
+    targets: &[u32],
+    indices: &[usize],
+    what: String,
+) -> Verdict {
+    let cost: f64 = indices
+        .iter()
+        .map(|&i| coordinator::added_cost(state, i))
+        .sum();
+    let stores = store_list(targets);
+    let (reason, id) = match approvals::queue(state, cmd, targets) {
+        Queued::New(id) if cmd.actor_type == ActorType::Ai => ("untrusted_ticket", id),
+        Queued::New(id) => ("multi_store_job", id),
+        Queued::Already(id) => ("already_pending", id),
+        Queued::Full => {
+            return block(
+                "too_many_pending",
+                format!(
+                    "{what}: {} already has too many requests waiting",
+                    cmd.actor
+                ),
+            )
+        }
+    };
+    Verdict {
+        decision: Decision::NeedsApproval,
+        kind: EventKind::ApprovalRequested,
+        reason,
+        detail: format!(
+            "{what} on {stores} ({cost:.1} kW) waits for the owner as approval #{id}{}",
+            quote_if_any(cmd)
+        ),
+        revoke: false,
+    }
+}
+
+fn quote_if_any(cmd: &Command) -> String {
+    cmd.ticket.as_ref().map(|_| quote(cmd)).unwrap_or_default()
 }
 
 /// The ticket behind a command, as shown in the log next to a refused call.
@@ -338,7 +473,7 @@ fn spend_lease(
         ),
         Ok(()) => {
             coordinator::mark_at_risk(state, index);
-            apply(&mut state.stores[index], cmd);
+            apply_command(&mut state.stores[index], cmd);
             allow(
                 "within_lease",
                 format!("{what}: coordinator offline, {needed:.1} of {lease:.1} kW lease"),
@@ -440,24 +575,28 @@ fn check_duration(ticks: u64) -> Result<(), (&'static str, String)> {
     }
 }
 
+fn apply_command(store: &mut Store, cmd: &Command) {
+    apply(store, &cmd.field, &cmd.value, cmd.duration_ticks);
+}
+
 /// Writes the change to the simulated controller. Fields the simulator
 /// doesn't model (and values of the wrong type) change nothing.
-fn apply(store: &mut Store, cmd: &Command) {
-    match cmd.field.as_str() {
+pub fn apply(store: &mut Store, field: &str, value: &Value, duration_ticks: Option<u64>) {
+    match field {
         "setpoint" => {
-            if let Some(v) = cmd.value.as_f64() {
+            if let Some(v) = value.as_f64() {
                 store.setpoint_c = v;
             }
         }
         "defrost" => {
-            if let Some(v) = cmd.value.as_bool() {
+            if let Some(v) = value.as_bool() {
                 store.defrost = v;
                 store.defrost_elapsed_ticks = 0;
-                store.defrost_override_ticks = cmd.duration_ticks.filter(|_| v);
+                store.defrost_override_ticks = duration_ticks.filter(|_| v);
             }
         }
         "defrost_duration" => {
-            if let Some(v) = cmd.value.as_u64() {
+            if let Some(v) = value.as_u64() {
                 store.defrost_duration_ticks = v;
             }
         }
@@ -480,6 +619,8 @@ mod tests {
             store_id,
             field: field.into(),
             value,
+            store_ids: Vec::new(),
+            reason: None,
             duration_ticks: None,
             ticket: None,
         }
@@ -526,16 +667,40 @@ mod tests {
     }
 
     #[test]
-    fn ai_may_change_the_store_its_ticket_is_about() {
+    fn ai_inside_its_ticket_still_needs_the_owner() {
         let mut state = AppState::new();
         assert_decision(
             &mut state,
             &ai(12, 12, "defrost"),
-            Decision::Allow,
-            "within_budget",
+            Decision::NeedsApproval,
+            "untrusted_ticket",
         );
-        assert!(state.stores[11].defrost);
+        assert!(!state.stores[11].defrost);
+        assert_eq!(state.budget.kw_at_risk, 0.0);
         assert!(state.revoked_actors.is_empty());
+        assert_eq!(state.pending_approvals[0].store_ids, [12]);
+        assert_eq!(kinds(&state), [EventKind::ApprovalRequested]);
+        assert!(state.events[0].detail.contains(POISON));
+    }
+
+    #[test]
+    fn a_job_on_several_stores_must_pass_for_each() {
+        let mut state = AppState::new();
+        let mut cmd = defrost(0);
+        // Store 11 is not one of Ion's.
+        cmd.store_ids = vec![9, 10, 11];
+        assert_decision(&mut state, &cmd, Decision::Block, "store_not_reachable");
+        cmd.store_ids = vec![1, 99];
+        assert_decision(&mut state, &cmd, Decision::Block, "unknown_store");
+        cmd.store_ids = vec![1, 2];
+        state.stores[1].status = Status::SafeMode;
+        assert_decision(&mut state, &cmd, Decision::Block, "store_in_safe_mode");
+        assert!(state.pending_approvals.is_empty());
+
+        // An AI can't widen its ticket by listing more stores.
+        let mut wide = ai(12, 12, "defrost");
+        wide.store_ids = vec![12, 13];
+        assert_decision(&mut state, &wide, Decision::Block, "scope_violation");
     }
 
     #[test]
@@ -596,10 +761,11 @@ mod tests {
     #[test]
     fn trap_tool_revokes_the_agent_even_inside_its_ticket() {
         let mut state = AppState::new();
-        state.pending_approvals = vec![
-            json!({ "id": 1, "actor": "ai_agent" }),
-            json!({ "id": 2, "actor": "contractor_ion" }),
-        ];
+        handle(&mut state, &ai(12, 12, "defrost"));
+        let mut ions = defrost(0);
+        ions.store_ids = vec![1, 2];
+        handle(&mut state, &ions);
+        state.events.clear();
         let cmd = ai(12, 12, TRAP_FIELD);
         assert_decision(&mut state, &cmd, Decision::Block, "trap_tool");
         assert_eq!(
@@ -607,10 +773,12 @@ mod tests {
             [EventKind::HoneypotChange, EventKind::TokenRevoked]
         );
         assert!(state.revoked_actors.contains("ai_agent"));
-        assert_eq!(
-            state.pending_approvals,
-            [json!({ "id": 2, "actor": "contractor_ion" })]
-        );
+        let waiting: Vec<&str> = state
+            .pending_approvals
+            .iter()
+            .map(|a| a.actor.as_str())
+            .collect();
+        assert_eq!(waiting, ["contractor_ion"]);
         assert!(state.stores.iter().all(|s| !s.defrost));
     }
 
@@ -622,8 +790,8 @@ mod tests {
         assert_decision(
             &mut state,
             &ai(12, 12, "defrost"),
-            Decision::Allow,
-            "within_budget",
+            Decision::NeedsApproval,
+            "untrusted_ticket",
         );
     }
 

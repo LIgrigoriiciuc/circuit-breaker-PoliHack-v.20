@@ -22,7 +22,10 @@ pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
     for store in &mut state.stores {
         let noise = rng.random_range(-NOISE_C..=NOISE_C);
         step_store(store, outside, noise);
-        damage += (store.temp_c - SAFE_MAX_C).max(0.0);
+        // Warmth during an approved maintenance window was planned.
+        if store.window.is_none() {
+            damage += (store.temp_c - SAFE_MAX_C).max(0.0);
+        }
     }
     state.record_damage(damage);
 }

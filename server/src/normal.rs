@@ -189,6 +189,8 @@ fn send(
         actor_type: ActorType::Human,
         token: gate::token_for(actor)?.to_string(),
         store_id,
+        store_ids: Vec::new(),
+        reason: None,
         field: field.to_string(),
         value,
         duration_ticks,

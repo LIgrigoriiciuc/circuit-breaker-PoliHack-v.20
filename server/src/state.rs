@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::approvals::Approval;
 use crate::coordinator::{self, LEASE_TICKS};
 use crate::honeypot::Honeypot;
 use crate::normal::NormalOps;
@@ -85,6 +86,17 @@ pub struct Store {
     /// nothing this sensor says can release capacity.
     #[serde(skip)]
     pub sensor_distrusted: bool,
+    /// Set while the store is part of an approved maintenance window.
+    #[serde(skip)]
+    pub window: Option<Window>,
+}
+
+/// An owner-approved maintenance window on one store (see approvals.rs).
+#[derive(Debug, Clone)]
+pub struct Window {
+    /// Who asked for it; others can't make risky changes here meanwhile.
+    pub actor: String,
+    pub expires_tick: u64,
 }
 
 /// What the coordinator has observed about a store (see coordinator.rs).
@@ -126,6 +138,9 @@ pub enum EventKind {
     InconsistentReading,
     SafeMode,
     LeaseRefused,
+    ApprovalRequested,
+    Approved,
+    Denied,
     HoneypotLogin,
     ScopeViolation,
     HoneypotChange,
@@ -156,8 +171,10 @@ pub struct AppState {
     pub coordinator_online: bool,
     pub budget: Budget,
     pub stores: Vec<Store>,
-    /// Always empty until approvals are built (step 9).
-    pub pending_approvals: Vec<serde_json::Value>,
+    /// Requests waiting for the owner.
+    pub pending_approvals: Vec<Approval>,
+    /// Like event ids, approval ids survive a reset.
+    next_approval_id: u64,
     /// Audit log, ids ascending.
     pub events: Vec<Event>,
     /// Survives a reset, so ids are never reused.
@@ -198,6 +215,7 @@ impl AppState {
             pending_approvals: Vec::new(),
             events: Vec::new(),
             next_event_id: 1,
+            next_approval_id: 1,
             revoked_actors: HashSet::new(),
             normal: NormalOps::default(),
             honeypot: Honeypot::default(),
@@ -285,15 +303,29 @@ impl AppState {
     /// Back to a fresh, healthy fleet with the defense on and an empty log.
     pub fn reset(&mut self) -> u64 {
         let next_event_id = self.next_event_id;
+        let next_approval_id = self.next_approval_id;
         *self = AppState::new();
         self.next_event_id = next_event_id;
+        self.next_approval_id = next_approval_id;
         self.log_admin("reset", "simulation reset")
     }
 
-    /// Disables an actor's token and cancels anything it has waiting for approval.
+    pub fn take_approval_id(&mut self) -> u64 {
+        let id = self.next_approval_id;
+        self.next_approval_id += 1;
+        id
+    }
+
+    /// Disables an actor's token, cancels anything it has waiting for approval
+    /// and ends its maintenance windows.
     pub fn revoke_token(&mut self, actor: &str, actor_type: ActorType, reason: &str) -> u64 {
         self.revoked_actors.insert(actor.to_string());
-        self.pending_approvals.retain(|a| a["actor"] != actor);
+        self.pending_approvals.retain(|a| a.actor != actor);
+        for store in &mut self.stores {
+            if store.window.as_ref().is_some_and(|w| w.actor == actor) {
+                store.window = None;
+            }
+        }
         self.log_event(
             EventKind::TokenRevoked,
             actor,
@@ -327,7 +359,12 @@ impl AppState {
     pub fn enter_safe_mode(&mut self, matches: impl Fn(&Store) -> bool) -> usize {
         let mut entered = 0;
         for store in &mut self.stores {
-            if store.status != Status::SafeMode && matches(store) {
+            if !matches(store) {
+                continue;
+            }
+            // A store in safe mode gets no extra budget.
+            store.window = None;
+            if store.status != Status::SafeMode {
                 store.status = Status::SafeMode;
                 entered += 1;
             }
@@ -423,6 +460,7 @@ fn new_store(id: u32) -> Store {
         at_risk_kw: 0.0,
         recovery: Recovery::default(),
         sensor_distrusted: false,
+        window: None,
     }
 }
 

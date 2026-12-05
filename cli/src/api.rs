@@ -18,6 +18,7 @@ pub struct State {
     pub coordinator_online: bool,
     pub budget: Budget,
     pub stores: Vec<Store>,
+    pub pending_approvals: Vec<Approval>,
     pub legit_allowed: u64,
     pub legit_deferred: u64,
     pub legit_completed: u64,
@@ -27,9 +28,20 @@ pub struct State {
 #[derive(Deserialize)]
 pub struct Budget {
     pub kw_at_risk: f64,
+    pub approved_kw: f64,
     pub kw_limit: f64,
     pub daily_used: f64,
     pub daily_limit: f64,
+}
+
+#[derive(Deserialize)]
+pub struct Approval {
+    pub id: u64,
+    pub actor: String,
+    pub store_ids: Vec<u32>,
+    pub field: String,
+    pub value: Value,
+    pub reason: String,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +123,46 @@ impl Client {
                 "value": true,
             }),
         )
+    }
+
+    /// One request covering several stores, with the reason the owner will see.
+    pub fn defrost_job(
+        &self,
+        actor: &str,
+        token: &str,
+        store_ids: &[u32],
+        reason: &str,
+    ) -> Result<CommandResponse> {
+        self.post(
+            "/api/command",
+            &json!({
+                "actor": actor,
+                "actor_type": "human",
+                "token": token,
+                "store_ids": store_ids,
+                "reason": reason,
+                "field": "defrost",
+                "value": true,
+            }),
+        )
+    }
+
+    /// The owner's answer to a waiting request. `None` if nothing waits under `id`.
+    pub fn answer_approval(&self, id: u64, approve: bool) -> Result<Option<CommandResponse>> {
+        let request = self
+            .http
+            .post(self.url(&format!("/api/approvals/{id}")))
+            .header("X-Token", OWNER_TOKEN)
+            .json(&json!({ "approve": approve }));
+        let response = request.send().map_err(|e| e.to_string())?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        response
+            .error_for_status()
+            .and_then(|r| r.json())
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
 
     /// One tool call by the AI agent, made on the strength of `ticket`.
