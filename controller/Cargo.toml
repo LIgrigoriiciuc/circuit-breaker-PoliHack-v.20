@@ -1,0 +1,14 @@
+[package]
+name = "controller"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+plant = { path = "../plant" }
+clap = { version = "4.6.10", features = ["derive"] }
+rand = "0.9"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tokio-modbus = { version = "0.17.0", default-features = false, features = ["tcp-server"] }
+
+[dev-dependencies]
+tokio-modbus = { version = "0.17.0", default-features = false, features = ["tcp", "tcp-server"] }

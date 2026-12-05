@@ -71,6 +71,13 @@ pub struct Store {
     pub status: String,
     pub lease_kw: f64,
     pub hard_cap_kw: f64,
+    /// Sent only when a controller can't be reached (networked mode).
+    #[serde(default = "yes")]
+    pub available: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]

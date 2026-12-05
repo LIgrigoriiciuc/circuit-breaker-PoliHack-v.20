@@ -19,7 +19,7 @@ A hackathon MVP (48h, cybersecurity track, theme: "Multi-Layer Cyber Defense: Di
 ## Workspace layout
 ```
 circuit-breaker/
-├── Cargo.toml        # [workspace] members = ["server", "cli"]
+├── Cargo.toml        # [workspace] members = ["server", "cli", "controller", "plant"]
 ├── CLAUDE.md
 ├── server/src/
 │   ├── main.rs        # startup, router, background sim loop
@@ -29,10 +29,13 @@ circuit-breaker/
 │   ├── approvals.rs   # pending approvals and maintenance windows
 │   ├── coordinator.rs # budgets, leases, recovery check
 │   ├── config.rs      # owner-set limits: validation and change log
+│   ├── field.rs       # networked mode: Modbus TCP client to the controllers
 │   ├── honeypot.rs    # fake controller login page + graduated response
 │   ├── normal.rs      # background generator of legitimate contractor work
 │   └── api.rs         # HTTP handlers
 ├── cli/src/main.rs
+├── plant/src/         # shared physics of one store + Modbus register map
+├── controller/src/    # the controllers as a Modbus TCP server (networked mode)
 └── web/               # frontend teammate's dashboard (index.html + JS), served at "/"
                        #   fallback.html: minimal backup dashboard at "/fallback.html"
 ```
@@ -61,6 +64,43 @@ Simple, believable, not scientific. Example rules (tune freely):
 - `sensor_temp_c = temp_c` unless a spoof is active for that store.
 - A defrost ends by itself after the store's defrost duration (default 40 ticks ≈ 20 s; changed with `defrost_duration`).
 - Track **warm degree-ticks** for the daily budget: each tick a store is above safe range adds (temp_c - safe_max), where safe_max is the fixed -15.0 °C.
+
+## Controllers over Modbus TCP (controller binary, networked mode)
+`cargo run -p controller [-- --listen 127.0.0.1:5502]` runs 20 simulated controllers behind one Modbus TCP server: **unit ID = store ID** (1–20). The physics is the same code as the single-process simulation (`plant` crate), one tick every 500 ms. There is no authentication: whoever reaches the port controls the equipment.
+
+Temperatures and powers are **signed 16-bit hundredths** (-18.00 °C = -1800); durations are ticks; flags are 0/1.
+
+Holding registers (read with function 3, write with 6 or 16):
+| addr | name | meaning |
+|---|---|---|
+| 0 | setpoint | °C ×100 |
+| 1 | defrost duration | the store's own, ticks |
+| 2 | defrost | 1 while defrosting; writing 1 starts a defrost afresh |
+| 3 | defrost once | duration of the running defrost only, 0 = the store's own; write 2 and 3 in one request |
+| 4 | sim: spoof active | simulated attacker on the sensor |
+| 5 | sim: spoofed reading | °C ×100 |
+| 6 | sim: outside temperature | °C ×100 |
+| 7 | sim: reset | writing 1 restores the factory state |
+
+Input registers (function 4):
+| addr | name | meaning |
+|---|---|---|
+| 0 | temperature | independent sensor, °C ×100 |
+| 1 | compressor power | kW ×100 |
+| 2 | sample counter | physics ticks, wraps; tells new samples from seen ones |
+| 3 | sim: true temperature | °C ×100; not something real hardware could offer |
+
+Unknown unit → exception 0x0B; bad address → 0x02; flag value above 1 → 0x03; other functions → 0x01.
+
+### Networked mode (field.rs)
+`cargo run -p server -- --mode networked --controllers <host:port>`. Without those flags the server is the single-process simulation, unchanged.
+- One task owns the Modbus connection: every 500 ms it reads all 20 units into the same state the simulation fills, then runs the same recovery checks, daily count and normal operations. Allowed changes are written to the holding registers immediately.
+- The reply `allow` means the gate accepted the change; the write follows. A failed write is logged (`controller_unreachable` / `write_failed`) and any capacity charged stays counted.
+- The sample counter tells how many physics ticks a poll covers (0, 1 or 2 in practice); the per-tick spoof limit, defrost window and recovery count scale with it.
+- A store that can't be read or written is **unavailable**: `"available": false` on that store in `/api/state` (the field is absent otherwise), sensitive changes and approvals are refused with `controller_unreachable` (also with the defense off; routine work retries), nothing is released, and the daily count keeps using the last reading. Harmless changes are still logged as allowed.
+- New event kinds: `controller_unreachable`, `controller_restored` (`actor: "system"`; `store_id` null when several stores).
+- Spoof, outside temperature, unlock and reset are simulation controls; the server writes them into the controllers' `sim` registers.
+- The gate does not detect writes made to a controller by someone else: keeping others off that network is what protects it.
 
 ## The gate: 7 checks (gate.rs), in this order
 For every `POST /api/command`:
@@ -186,7 +226,7 @@ Counters (routine **defrosts** only): `legit_allowed` got through at the first a
 ```
 Admin actions appear as `kind: "admin"` with `actor: "owner"`; `store_id` is `null` unless the action targets one store (spoof). Events raised by the server itself (`inconsistent_reading`, `safe_mode`) have `actor: "system"` and `actor_type: null`. Rejected admin requests are `blocked` events with `actor: "unknown"`, `actor_type: null`, `store_id: null`. Event ids keep increasing across `/api/admin/reset` (the log is cleared, so clients can keep polling with their last `since`).
 
-`kind` ∈ `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `admin`.
+`kind` ∈ `controller_unreachable`, `controller_restored` (networked mode only), `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `admin`.
 
 **POST /api/command**
 ```json

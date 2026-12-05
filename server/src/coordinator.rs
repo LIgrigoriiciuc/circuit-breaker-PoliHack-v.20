@@ -139,6 +139,10 @@ pub fn observe(state: &mut AppState) {
         {
             store.window = None;
         }
+        // Networked mode: nothing new from this controller, nothing to judge.
+        if store.fresh_ticks == 0 {
+            continue;
+        }
         let finding = check_reading(store, state.outside_temp_c);
         if store.sensor_distrusted {
             continue; // nothing is released until the owner unlocks
@@ -207,7 +211,7 @@ fn check_reading(store: &mut Store, outside_c: f64) -> Option<String> {
     }
     if let Some(drop) = previous
         .map(|p| p - reading)
-        .filter(|&d| d > MAX_TICK_DROP_C)
+        .filter(|&d| d > MAX_TICK_DROP_C * f64::from(store.fresh_ticks))
     {
         return Some(format!(
             "sensor fell {drop:.1} °C to {reading:.1} °C in a single tick"
@@ -228,8 +232,9 @@ fn judge_defrost_rise(store: &mut Store, previous_c: f64, outside_c: f64) -> Opt
         return None;
     }
     let reading = store.sensor_temp_c;
+    let ticks = store.fresh_ticks;
     let recovery = &mut store.recovery;
-    recovery.defrost_ticks += 1;
+    recovery.defrost_ticks += ticks;
     recovery.defrost_rise_c += reading - previous_c;
     if recovery.defrost_ticks < DEFROST_WINDOW_TICKS {
         return None;
@@ -264,7 +269,7 @@ fn track_recovery(store: &mut Store) -> bool {
         return false;
     }
     store.status = Status::Recovering;
-    store.recovery.safe_ticks += 1;
+    store.recovery.safe_ticks += store.fresh_ticks;
     store.recovery.compressor_ran |= store.compressor_kw > 0.0;
     if store.recovery.safe_ticks < RECOVERY_TICKS || !store.recovery.compressor_ran {
         return false;
