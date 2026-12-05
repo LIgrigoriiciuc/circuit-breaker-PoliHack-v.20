@@ -28,6 +28,14 @@ fn kind_style(kind: &str) -> Style {
     }
 }
 
+/// Event text can come from whoever sent a request, so control characters
+/// (including terminal escape sequences) are never printed as they are.
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 fn paint(style: Style, text: &str) -> String {
     format!("{style}{text}{style:#}")
 }
@@ -62,6 +70,10 @@ fn store_row(s: &Store) -> String {
 }
 
 pub fn print_budget(state: &State) {
+    println!("{}", budget_lines(state));
+}
+
+pub fn budget_lines(state: &State) -> String {
     let b = &state.budget;
     let count = |status: &str| state.stores.iter().filter(|s| s.status == status).count();
     let on_off = |on: bool, yes: &str, no: &str| {
@@ -71,14 +83,14 @@ pub fn print_budget(state: &State) {
             paint(color(AnsiColor::Red), no)
         }
     };
-    println!(
+    let stores = format!(
         "Stores: {} ok, {} at risk, {} recovering, {} safe mode",
         count("ok"),
         count("at_risk"),
         count("recovering"),
         count("safe_mode"),
     );
-    println!(
+    let budget = format!(
         "Budget: {:.1} / {:.0} kW at risk | daily {:.1} / {:.0} | outside {:.0} °C | defense {} | coordinator {}",
         b.kw_at_risk,
         b.kw_limit,
@@ -88,6 +100,7 @@ pub fn print_budget(state: &State) {
         on_off(state.defense_enabled, "ON", "OFF"),
         on_off(state.coordinator_online, "online", "OFFLINE"),
     );
+    format!("{stores}\n{budget}")
 }
 
 pub fn print_events(events: &[Event]) {
@@ -96,15 +109,52 @@ pub fn print_events(events: &[Event]) {
         return;
     }
     for e in events {
-        let kind = paint(kind_style(&e.kind), &format!("{:<20}", e.kind));
-        let store = e
-            .store_id
-            .map_or_else(|| "-".to_string(), |id| id.to_string());
-        println!(
-            "{:>5}  {}  {kind} {:<15} store {store:>2}  {}: {}",
-            e.id, e.ts, e.actor, e.reason, e.detail
-        );
+        println!("{}", event_line(e, usize::MAX));
     }
+}
+
+/// One event on one line, with the detail cut to `max_detail` characters.
+pub fn event_line(e: &Event, max_detail: usize) -> String {
+    let kind = paint(kind_style(&e.kind), &format!("{:<20}", clean(&e.kind)));
+    let store = e
+        .store_id
+        .map_or_else(|| "-".to_string(), |id| id.to_string());
+    let mut detail = clean(&e.detail);
+    if let Some((end, _)) = detail.char_indices().nth(max_detail) {
+        detail.truncate(end);
+        detail.push('…');
+    }
+    format!(
+        "{:>5}  {}  {kind} {:<15} store {store:>2}  {}: {detail}",
+        e.id,
+        clean(&e.ts),
+        clean(&e.actor),
+        clean(&e.reason),
+    )
+}
+
+/// A store as a solid colored block. The label keeps it readable without color.
+pub fn store_cell(s: &Store) -> String {
+    let (label, background) = match s.status.as_str() {
+        "ok" => ("OK", AnsiColor::Green),
+        "at_risk" => ("RISK", AnsiColor::Red),
+        "recovering" => ("RECOV", AnsiColor::Yellow),
+        "safe_mode" => ("SAFE", AnsiColor::Blue),
+        _ => ("?", AnsiColor::White),
+    };
+    let text = if background == AnsiColor::Blue || background == AnsiColor::Red {
+        AnsiColor::BrightWhite
+    } else {
+        AnsiColor::Black
+    };
+    let style = color(text).bg_color(Some(background.into()));
+    paint(
+        style,
+        &format!(
+            " {:>2} {:>2.0}kW {:>6.1}° {label:<5} ",
+            s.id, s.kw, s.temp_c
+        ),
+    )
 }
 
 /// A refused call, side by side with the ticket that prompted it.
@@ -123,4 +173,35 @@ pub fn print_decision(store_name: &str, response: &CommandResponse) {
     };
     let decision = paint(style, &format!("{:<14}", response.decision));
     println!("{store_name:<9} {decision} {}", response.reason);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(detail: &str) -> Event {
+        Event {
+            id: 1,
+            ts: "01:00:00".into(),
+            kind: "blocked".into(),
+            actor: "mallory\x1b[2J".into(),
+            store_id: None,
+            reason: "invalid_token".into(),
+            detail: detail.into(),
+        }
+    }
+
+    #[test]
+    fn event_text_cannot_drive_the_terminal() {
+        let line = event_line(&event("a\x1b]0;owned\x07\r\nb"), usize::MAX);
+        assert!(!line.contains("\x1b[2J"));
+        assert!(!line.contains("\x1b]"));
+        assert!(!line.contains(['\r', '\n', '\x07']));
+    }
+
+    #[test]
+    fn long_details_are_cut_between_characters() {
+        let line = event_line(&event("°°°°°°"), 3);
+        assert!(line.ends_with("°°°…"));
+    }
 }

@@ -31,6 +31,7 @@ circuit-breaker/
 │   └── api.rs         # HTTP handlers
 ├── cli/src/main.rs
 └── web/               # frontend teammate's dashboard (index.html + JS), served at "/"
+                       #   fallback.html: minimal backup dashboard at "/fallback.html"
 ```
 
 ## Domain model
@@ -91,7 +92,7 @@ If `defense_enabled == false`: skip checks 2–6 and allow everything (used for 
 - A store's kW is released from Budget 1 only when: `sensor_temp_c` is back in safe range for N consecutive ticks (e.g. 30 ticks ≈ 15 s in demo time) **and** the compressor has been running (`compressor_kw > 0`) during that recovery period.
 - While counted, a store is `at_risk` when defrosting or reading unsafe, and `recovering` while the safe ticks are being counted.
 - **Inconsistent reading:** if `sensor_temp_c` falls more than 1.0 °C below its peak while the compressor has been off the whole time, that is physically inconsistent. Do NOT release budget, mark the event `inconsistent_reading`, put that store in `safe_mode` (not checked while the defense is off).
-- Two more readings count as inconsistent: a fall of more than 1.0 °C in a single tick, even with the compressor on; and a sensor that rises less than 1.0 °C over 5 ticks of defrost (counted across defrosts; skipped within 2 °C of the outside temperature). Wording: "physically inconsistent reading", never "spoofing proven".
+- Two more readings count as inconsistent: a fall of more than 0.5 °C in a single tick, even with the compressor on (real cooling is about 0.3); and a sensor that rises less than 1.0 °C over 5 ticks of defrost (counted across defrosts; skipped within 2 °C of the outside temperature). Wording: "physically inconsistent reading", never "spoofing proven".
 
 **Leases (offline mode).**
 - When online, the coordinator gives each gate a lease (`lease_kw`) <= its `hard_cap_kw`.
@@ -186,6 +187,7 @@ Admin endpoints reply `{ "ok": true, "event_id": 43 }`.
 ```
 cb status                    # fleet table in the terminal + budget line
 cb events                    # last 20 events
+cb watch                     # live view, every second: store grid + budget + last 5 events
 cb attack mass-defrost       # stolen tok-ion → tries to defrost all 20 stores
 cb attack slow               # one store at a time, waiting for recovery (hits daily budget)
 cb attack spoof --store 1    # stolen tok-ion defrosts, then a fake "-18°C, all good" sensor reading

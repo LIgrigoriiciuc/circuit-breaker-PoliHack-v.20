@@ -12,7 +12,8 @@ const RECOVERY_TICKS: u32 = 30;
 /// A sensor can't fall this far while the compressor stays off.
 const MAX_OFF_DROP_C: f64 = 1.0;
 /// Nor this far in a single tick, whatever the compressor does.
-const MAX_TICK_DROP_C: f64 = 1.0;
+/// Real cooling is about 0.3 °C per tick.
+const MAX_TICK_DROP_C: f64 = 0.5;
 /// A defrost warms a store by at least 0.5 °C per tick, so over this many
 /// defrost ticks the sensor must rise by at least `MIN_DEFROST_RISE_C`.
 const DEFROST_WINDOW_TICKS: u32 = 5;
@@ -252,7 +253,7 @@ mod tests {
         }
         state.stores[0].sensor_temp_c = SAFE_MAX_C + 0.1;
         observe(&mut state);
-        state.stores[0].sensor_temp_c = SAFE_MAX_C - 0.5;
+        state.stores[0].sensor_temp_c = SAFE_MAX_C - 0.3;
         observe(&mut state);
         assert_eq!(state.stores[0].status, Status::Recovering);
         assert!(state.budget.kw_at_risk > 0.0);
@@ -318,6 +319,34 @@ mod tests {
         run(&mut state, 1);
         assert_eq!(state.stores[0].status, Status::SafeMode);
         assert_caught_and_held(&mut state);
+    }
+
+    #[test]
+    fn a_fall_just_over_the_per_tick_limit_is_caught_with_the_compressor_on() {
+        for (fall, caught) in [(0.45, false), (0.55, true)] {
+            let mut state = AppState::new();
+            state.stores[0].compressor_kw = 1.0;
+            for step in 0..4 {
+                state.stores[0].sensor_temp_c = -10.0 - fall * f64::from(step);
+                observe(&mut state);
+            }
+            assert_eq!(state.stores[0].status == Status::SafeMode, caught, "{fall}");
+        }
+    }
+
+    #[test]
+    fn real_cooling_never_looks_like_a_sudden_fall() {
+        // Many noisy cool-downs of the whole fleet from well above the safe line.
+        let mut state = AppState::new();
+        for _ in 0..50 {
+            for store in &mut state.stores {
+                store.temp_c = 5.0;
+                store.sensor_temp_c = 5.0;
+                store.recovery = Recovery::default();
+            }
+            run(&mut state, 150);
+        }
+        assert_eq!(count(&state, EventKind::InconsistentReading), 0);
     }
 
     #[test]

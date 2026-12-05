@@ -4,6 +4,7 @@ mod ai;
 mod api;
 mod attacks;
 mod view;
+mod watch;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -29,6 +30,8 @@ enum Command {
     Status,
     /// The last 20 events.
     Events,
+    /// Live view, refreshed every second. Ctrl+C to quit.
+    Watch,
     /// Simulated attacks.
     Attack {
         #[command(subcommand)]
@@ -89,6 +92,7 @@ fn run(cli: Cli) -> Result<()> {
             let skip = events.len().saturating_sub(EVENT_COUNT);
             view::print_events(&events[skip..]);
         }
+        Command::Watch => watch::watch(&client),
         Command::Attack { attack } => match attack {
             Attack::MassDefrost => attacks::mass_defrost(&client)?,
             Attack::Spoof { store } => attacks::spoof(&client, store)?,
