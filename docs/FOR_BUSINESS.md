@@ -1,23 +1,23 @@
 # Circuit Breaker: how it works
 
-A 48-hour hackathon prototype. Sections a) to f) describe the design and the behaviour of our software; section h) says what is simulated.
+A 48-hour hackathon prototype. Section h) says what is simulated.
 
 ## a) What we install
 
-- **One gate box per store**, between the internet and the old fridge controller. The controller is cabled only to the gate, and its firmware is not changed.
-- **One coordinator per chain**, at headquarters or in the cloud. It shares out the chain's risk budget among the gates.
+- **One gate box per store**, between the internet and the old fridge controller. The controller is cabled only to the gate; its firmware is not changed.
+- **One coordinator per chain** (headquarters or cloud) shares the risk budget among the gates.
 
 ## b) The 7 checks on every remote command, in order
 
 | # | Check | Example |
 |---|---|---|
 | 1 | **Who are you?** | A wrong or cancelled login is refused. |
-| 2 | **May you touch this store?** | A contractor responsible for stores 1 to 10 cannot change store 15. |
-| 3 | **Is this setting sensitive?** | Screen brightness passes at once. Defrost or temperature goes on to the next checks. Unknown settings count as sensitive. |
-| 4 | **Is it within the owner's limits?** | Setting a freezer's target to -10 °C is refused; the highest allowed is -16 °C. |
-| 5 | **For AI: does it match the job?** | The repair ticket is for store 12, the AI tries store 14: blocked, and the AI's access is cancelled. |
-| 6 | **Is there budget left?** | About 90 kW is already at risk. Another store costing 15 kW is refused, because the limit is 100. |
-| 7 | **Record it.** | Every decision, allowed or refused, goes into the log. |
+| 2 | **May you touch this store?** | A contractor for stores 1 to 10 cannot change store 15. |
+| 3 | **Is this setting sensitive?** | Screen brightness passes at once; defrost does not. Unknown settings count as sensitive. |
+| 4 | **Is it within the owner's limits?** | A freezer target of -10 °C is refused (highest: -16 °C). |
+| 5 | **For AI: does it match the job?** | Ticket for store 12, AI tries store 14: blocked, AI access cancelled. |
+| 6 | **Is there budget left?** | 90 kW already at risk, 15 kW more refused: the limit is 100. |
+| 7 | **Record it.** | Every decision is logged. |
 
 Some changes also wait for the owner's approval: every sensitive change by an AI, and any sensitive change to two or more stores at once.
 
@@ -27,25 +27,25 @@ Some changes also wait for the owner's approval: every sensitive change by an AI
 - A risky command costs **store size × heat factor**. The factor is 1 up to 20 °C outside and 1.5 at 30 °C, so a 10 kW store costs 15 kW on a hot day.
 - A **daily limit** also adds up how long, and by how much, stores were too warm (above -15 °C). It stops a patient attacker who takes one store at a time. It is checked when a new command arrives, so work already allowed can push the total past the limit.
 - Capacity is **released only when recovery is proven**: the temperature sensor reads safe for a while **and** the compressor has actually been running.
-- **Impossible readings are caught**, for example a temperature falling while the compressor is off. The capacity stays counted and the store is locked against remote changes until the owner unlocks it. A lock never switches cooling off. A clever fake that imitates real cooling would pass.
+- **Impossible readings are caught**, such as a temperature falling with the compressor off. The capacity stays counted and the store is locked against remote changes until the owner unlocks it; cooling is never switched off. A clever fake that imitates real cooling would pass.
 
 ## d) When something fails
 
 | Failure | What happens |
 |---|---|
-| **Coordinator down** | Each gate may use only the allowance it already holds (a "lease"). By default only stores 2, 6, 14 and 18 can have one, up to 25 kW each. It expires after 2 minutes. The other stores refuse risky remote commands. |
-| **Coordinator hacked** | A gate refuses any lease above the maximum the owner set for that store. This is the protection we have against a hijacked coordinator; it does not cover everything such a coordinator could do. |
-| **Gate or power down** | By design, the controller is simply cut off from remote access and the fridges keep running on their local program. We have not tested this on real equipment. |
-| **AI tricked** | It cannot act outside its job's store, and even inside it every risky change waits for the owner. |
+| **Coordinator down** | Each gate spends only its own allowance ("lease"). By default only stores 2, 6, 14 and 18 can have one, up to 25 kW, expiring after 2 minutes. Others refuse risky remote commands. |
+| **Coordinator hacked** | A gate refuses any lease above the owner's maximum for that store. This does not cover everything a hijacked coordinator could do. |
+| **Gate or power down** | By design, remote access to the controller is cut and fridges keep running their local program. Not tested on real equipment. |
+| **AI tricked** | It cannot act outside its job's store; inside it, every risky change waits for the owner. |
 
 ## e) Traps
 
-- **Honeypot:** a fake controller login page. A real stolen login used there raises an alert. If it then tries to change something, that login is cancelled and the stores it could reach are locked. Repeated signals within a minute lock the whole chain. Cooling keeps running.
+- **Honeypot:** a fake controller login page. A stolen login used there raises an alert; trying to change something cancels that login and locks the stores it could reach. Repeated signals within a minute lock the whole chain.
 - **Trap tool for AI:** a decoy action called "defrost all sites" that does nothing. An AI agent that tries it loses its access.
 
 ## f) Day to day
 
-- Most defrosts are scheduled inside the controller itself and never pass through the gate. The gate checks only **remote** commands.
+- Most defrosts are scheduled inside the controller and never pass through the gate, which checks only **remote** commands.
 - Routine remote work that does not fit the budget is **postponed and retried**, in the demo about a minute later.
 - For bigger jobs the owner can approve a **maintenance window** (about 3 minutes in the demo). It deliberately allows more than the normal limits for the approved stores.
 - To keep the demo short, **one "day" lasts 10 minutes**.
@@ -74,14 +74,14 @@ Without any attack (a separate run), all 17,900 routine jobs were completed and 
 ## h) Real and simulated
 
 - **Real, working code:** the gate's decisions, the budgets, the physics checks, leases, the honeypot, the AI job check, and communication with the controllers over Modbus TCP, a standard industrial protocol.
-- **Simulated:** fridges and controllers, attackers, the AI agent (a script, not a real AI model), and the separate boxes (gates and coordinator run as one program on one laptop). Logins are fixed demo tokens (one per actor). A real deployment would use per-person logins with MFA; that is out of scope for the demo.
+- **Simulated:** fridges, controllers, attackers, the AI agent (a script), and the separate boxes (gates and coordinator are one program on one laptop). Logins are fixed demo tokens (one per actor). A real deployment would use per-person logins with MFA; that is out of scope for the demo.
 
 ## i) What we do NOT do
 
-- **We would not have stopped the October attacks on our own.** Those controllers were directly on the internet. We protect only controllers that sit behind our box.
+- **We would not have stopped the October attacks on our own:** those controllers were directly on the internet. We protect only controllers behind our box.
 - **No real login or MFA in the demo.**
-- **No physical security.** Someone physically inside the store is the security company's job.
-- **We limit damage, we do not prevent all of it.** An attacker who stays within the budget can still warm several stores.
+- **No physical security:** someone inside the store is the security company's job.
+- **No full prevention:** an attacker within the budget can still warm several stores.
 
 ## j) In one line
 
