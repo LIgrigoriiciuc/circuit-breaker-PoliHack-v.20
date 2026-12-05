@@ -39,7 +39,7 @@ The common thread: once something holds a valid way in, nothing limits **how muc
    +---------------------------------------+
 ```
 
-In this MVP all of it is one Rust server process on one laptop. "Offline" gates and a "hacked coordinator" are simulated inside it.
+By default all of it is one Rust server process on one laptop (see [Networked mode](#networked-mode) for separate controllers). "Offline" gates and a "hacked coordinator" are simulated inside it.
 
 ## How it works
 
@@ -133,6 +133,24 @@ The server listens on all network interfaces and uses fixed demo tokens. Run it 
 | `cb heat <celsius>`, `cb unlock`, `cb reset` | weather, owner unlock, fresh start |
 | `cb config show`, `cb config set <key> <value>` | owner's limits: both budgets, setpoint and defrost limits, hard caps |
 
+## Networked mode
+
+By default the stores are simulated inside the server. In networked mode the controllers are a separate program that speaks **Modbus TCP** (one unit ID per store), and the gate reads and writes them over the network. The controllers are still simulated; the protocol between the two programs is real. The gate checks, budgets, honeypot and API are the same, and `cb` works unchanged.
+
+Run each command in its own terminal:
+
+```
+cargo run -p controller
+cargo run -p server -- --mode networked --controllers 127.0.0.1:5502
+```
+
+**If a controller can't be reached**, the server logs it (`controller_unreachable`) and keeps running:
+- The store is shown as unavailable. Sensitive changes and approvals for it are refused, even with the defense off. Harmless changes are still logged as allowed.
+- No capacity is released for it, and the daily count keeps using its last reading.
+- The server keeps retrying. When the controller answers again it logs `controller_restored`, and counted capacity is released only after the usual recovery checks.
+
+**The honest limit:** the controllers have no authentication, and the gate does not see writes made directly to them by someone who bypasses it. Those changes are neither checked nor refused. This is why **network separation matters**: only the gate should be able to reach the controllers.
+
 ## Demo script
 
 Keep `cb watch` or the dashboard on screen.
@@ -146,7 +164,7 @@ Backup and Q&A: `cb coordinator off`, `cb attack spoof`, `cb honeypot`, `cb hack
 
 ## Measured results
 
-All results come from the simulation, at 30 °C outside, on the code of commit `11fa061`. Simulation measurements used a temporary test harness that drives the server's own gate, physics and normal-work generator with seeded random numbers; the harness is not committed. Normal work means a routine 6-second defrost about every 40 s, retried about 60 s later when there is no room. `cargo test` runs 127 tests.
+All results come from the simulation, at 30 °C outside, on the code of commit `11fa061`. Simulation measurements used a temporary test harness that drives the server's own gate, physics and normal-work generator with seeded random numbers; the harness is not committed. Normal work means a routine 6-second defrost about every 40 s, retried about 60 s later when there is no room. The current code has 137 tests (`cargo test`).
 
 ### Mass defrost with a stolen contractor token
 
@@ -193,7 +211,7 @@ Stopped by the daily budget after **5 stores** in 140 runs, 4 in 57, 6 in 2 and 
 ## Known limits
 
 - **An attacker who stays under the budget is slowed, not stopped.** They can still warm several stores, and by using up the budget they also delay honest work.
-- **Only traffic through the gate is protected.** A controller still reachable directly from the internet is not protected at all.
+- **Only traffic through the gate is protected.** A controller still reachable directly from the internet is not protected at all, and the gate does not detect writes made to it directly.
 - **A fully compromised coordinator while online is not covered.** The only thing the gate enforces on its own is the hard cap on leases.
 - **Spoof checks catch implausible readings, not all spoofing.** A fake that behaves like real cooling passes, and compressor data is trusted.
 - **The daily budget uses the simulation's true temperature.** On real hardware it would depend on sensors that can be wrong or faked.
@@ -223,6 +241,9 @@ Stopped by the daily budget after **5 stores** in 140 runs, 4 in 57, 6 in 2 and 
 | `server/src/honeypot.rs` | fake controller and graduated response |
 | `server/src/sim.rs`, `normal.rs` | physics and legitimate background work |
 | `server/src/api.rs`, `state.rs` | HTTP API and in-memory state |
+| `server/src/config.rs`, `field.rs` | owner's limits; Modbus client for networked mode |
+| `plant/` | physics of one store and the Modbus register map |
+| `controller/` | simulated controllers as a Modbus TCP server |
 | `cli/` | the `cb` command |
 | `web/` | dashboard files |
 

@@ -115,7 +115,7 @@ Owner actions need the owner token, and that token is a fixed demo value. There 
 Nothing: state and the event log are in memory.
 
 **How was it tested?**
-127 automated tests (`cargo test`), live runs of the CLI scenarios, and seeded simulations for the figures in the README. The measurement harness was temporary and is not in the repository.
+137 automated tests (`cargo test`), live runs of the CLI scenarios, and seeded simulations for the figures in the README. The measurement harness was temporary and is not in the repository.
 
 **What would you do next?**
 Signed budget receipts, mTLS, signed gate updates, the Rust gate on real hardware, automatic discovery of sensitive fields, and a degree-hour spoilage model.
