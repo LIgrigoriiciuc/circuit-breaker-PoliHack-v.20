@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Circuit Breaker — Security & Energy Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --panel: #131a2a;
+      --border: #23304a;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --green: #16a34a;
+      --green-bg: rgba(22, 163, 74, 0.18);
+      --red: #dc2626;
+      --red-bg: rgba(220, 38, 38, 0.22);
+      --yellow: #eab308;
+      --yellow-bg: rgba(234, 179, 8, 0.2);
+      --blue: #2563eb;
+      --blue-bg: rgba(37, 99, 235, 0.22);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      padding: 16px 20px;
+      line-height: 1.4;
+    }
+
+    /* Banner Coordonator Offline */
+    #offline-banner {
+      display: none;
+      background: var(--red);
+      color: #fff;
+      text-align: center;
+      font-size: 1.6rem;
+      font-weight: 900;
+      letter-spacing: 1px;
+      padding: 14px;
+      border-radius: 10px;
+      margin-bottom: 14px;
+      animation: pulse 1.2s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.78; }
+    }
+
+    /* Bara de sus - Indicatori */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 18px;
+      margin-bottom: 16px;
+    }
+    .status-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: center;
+    }
+    .badge {
+      padding: 6px 14px;
+      border-radius: 8px;
+      font-weight: 800;
+      font-size: 1.05rem;
+    }
+    .badge-on { background: var(--green); color: #fff; }
+    .badge-off { background: var(--red); color: #fff; }
+    .stat-pill {
+      background: #1b2438;
+      border: 1px solid var(--border);
+      padding: 6px 14px;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+    .stat-pill span { color: #38bdf8; font-weight: 800; }
+
+    /* Butoane demo proprietar */
+    .demo-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .btn {
+      border: none;
+      border-radius: 8px;
+      padding: 8px 13px;
+      font-weight: 700;
+      font-size: 0.9rem;
+      cursor: pointer;
+      color: #fff;
+      background: #334155;
+      transition: transform 0.1s, opacity 0.15s;
+    }
+    .btn:hover { opacity: 0.9; }
+    .btn:active { transform: scale(0.97); }
+    .btn-green { background: var(--green); }
+    .btn-red { background: var(--red); }
+    .btn-blue { background: var(--blue); }
+    .btn-amber { background: #d97706; }
+
+    /* Card Momentul AI */
+    #ai-alert-card {
+      display: none;
+      background: linear-gradient(135deg, #450a0a, #7f1d1d);
+      border: 2px solid #f87171;
+      border-radius: 12px;
+      padding: 18px 22px;
+      margin-bottom: 16px;
+      box-shadow: 0 0 25px rgba(220, 38, 38, 0.35);
+    }
+    .ai-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .ai-title {
+      font-size: 1.35rem;
+      font-weight: 900;
+      color: #fecaca;
+    }
+    .ai-subtitle {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #fde047;
+      margin-bottom: 10px;
+    }
+    .ai-detail-box {
+      background: rgba(0, 0, 0, 0.45);
+      border: 1px solid #f87171;
+      border-radius: 8px;
+      padding: 12px;
+      font-family: monospace;
+      font-size: 1.05rem;
+      color: #fff;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Layout principal */
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 18px;
+    }
+    @media (max-width: 1100px) {
+      .main-grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card-title {
+      font-size: 1.2rem;
+      font-weight: 800;
+      margin-bottom: 12px;
+      color: #e2e8f0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Grila 20 magazine (5x4) */
+    .stores-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 750px) {
+      .stores-grid { grid-template-columns: repeat(4, 1fr); }
+    }
+    .store-tile {
+      border-radius: 10px;
+      padding: 12px 10px;
+      text-align: center;
+      border: 2px solid transparent;
+      transition: background 0.2s, border-color 0.2s;
+    }
+    .store-ok { background: var(--green-bg); border-color: var(--green); }
+    .store-at_risk { background: var(--red-bg); border-color: var(--red); }
+    .store-recovering { background: var(--yellow-bg); border-color: var(--yellow); }
+    .store-safe_mode { background: var(--blue-bg); border-color: var(--blue); }
+
+    .store-id {
+      font-size: 1.15rem;
+      font-weight: 900;
+      margin-bottom: 4px;
+    }
+    .store-kw {
+      font-size: 1.35rem;
+      font-weight: 800;
+    }
+    .store-temp {
+      font-size: 0.95rem;
+      color: #cbd5e1;
+      margin-top: 2px;
+    }
+    .store-status-tag {
+      display: inline-block;
+      margin-top: 5px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(0, 0, 0, 0.35);
+    }
+
+    /* Bare buget */
+    .budget-section { margin-top: 16px; }
+    .budget-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 6px;
+      font-weight: 800;
+      font-size: 1.15rem;
+    }
+    .approved-tag {
+      color: #38bdf8;
+      font-size: 1rem;
+      margin-left: 8px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 24px;
+      background: #1e293b;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--green);
+      transition: width 0.25s ease, background 0.25s ease;
+    }
+    .daily-wrap { margin-top: 12px; }
+    .daily-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.95rem;
+      color: var(--muted);
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .progress-track-sm {
+      width: 100%;
+      height: 12px;
+      background: #1e293b;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .progress-fill-sm {
+      height: 100%;
+      width: 0%;
+      background: #38bdf8;
+      transition: width 0.25s ease;
+    }
+
+    /* Aprobari */
+    #approvals-container {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .approval-item {
+      background: rgba(234, 179, 8, 0.14);
+      border: 1px solid var(--yellow);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .approval-text { font-size: 0.98rem; font-weight: 600; }
+    .approval-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+    /* Feed evenimente */
+    .events-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 540px;
+      overflow-y: auto;
+    }
+    .event-row {
+      border-left: 5px solid var(--muted);
+      background: #182136;
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 0.95rem;
+    }
+    .ev-green { border-left-color: var(--green); background: rgba(22, 163, 74, 0.12); }
+    .ev-yellow { border-left-color: var(--yellow); background: rgba(234, 179, 8, 0.12); }
+    .ev-blue { border-left-color: var(--blue); background: rgba(37, 99, 235, 0.14); }
+    .ev-red { border-left-color: var(--red); background: rgba(220, 38, 38, 0.15); }
+
+    .ev-top {
+      display: flex;
+      justify-content: space-between;
+      font-weight: 800;
+      margin-bottom: 3px;
+      font-size: 0.9rem;
+    }
+    .ev-meta { color: var(--muted); font-weight: 600; }
+    .ev-body { color: #f8fafc; word-break: break-word; }
+    .ev-detail { color: #cbd5e1; font-size: 0.88rem; margin-top: 2px; word-break: break-word; }
+  </style>
+</head>
+<body>
+
+  <!-- Banner Coordonator Offline -->
+  <div id="offline-banner">⚠️ COORDONATOR OFFLINE ⚠️</div>
+
+  <!-- Topbar -->
+  <div class="topbar">
+    <div class="status-group">
+      <div id="defense-badge" class="badge badge-on">Apărare: ON</div>
+      <div class="stat-pill">🌡️ Exterior: <span id="outside-temp">-- °C</span></div>
+      <div class="stat-pill">
+        ✅ Operațiuni legitime: <span id="legit-completed">0</span> finalizate,
+        întârziere medie <span id="legit-delay">0.0</span> s
+      </div>
+    </div>
+
+    <!-- Butoane Demo Proprietar -->
+    <div class="demo-controls">
+      <button class="btn btn-green" onclick="postAdmin('/api/admin/defense', {enabled: true})">Apărare ON</button>
+      <button class="btn btn-red" onclick="postAdmin('/api/admin/defense', {enabled: false})">Apărare OFF</button>
+      <button class="btn btn-blue" onclick="postAdmin('/api/admin/coordinator', {online: true})">Coord ON</button>
+      <button class="btn btn-amber" onclick="postAdmin('/api/admin/coordinator', {online: false})">Coord OFF</button>
+      <button class="btn" onclick="postAdmin('/api/admin/unlock', {})">Unlock</button>
+      <button class="btn" onclick="resetDemo()">Reset</button>
+    </div>
+  </div>
+
+  <!-- Card AI Prompt Injection (scope_violation) -->
+  <div id="ai-alert-card">
+    <div class="ai-header">
+      <div class="ai-title">🛡️ ATAC AI DETECTAT (SCOPE VIOLATION)</div>
+      <button class="btn" onclick="document.getElementById('ai-alert-card').style.display='none'">Închide</button>
+    </div>
+    <div class="ai-subtitle" id="ai-subtitle"></div>
+    <div class="ai-detail-box" id="ai-detail"></div>
+  </div>
+
+  <div class="main-grid">
+    <!-- Stânga: magazine + bugete -->
+    <div class="card">
+      <div class="card-title">
+        <span>Flotă: 20 magazine</span>
+        <span class="ev-meta" id="conn-status">se conectează…</span>
+      </div>
+      <div class="stores-grid" id="stores-grid"></div>
+
+      <div class="budget-section">
+        <div class="budget-header">
+          <span>Capacitate de răcire la risc (simultan)</span>
+          <span>
+            <span id="kw-text">0 / 0 kW</span>
+            <span class="approved-tag" id="approved-tag"></span>
+          </span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="kw-fill"></div></div>
+
+        <div class="daily-wrap">
+          <div class="daily-header">
+            <span>Buget zilnic (grade-tick peste limita sigură)</span>
+            <span id="daily-text">0 / 0</span>
+          </div>
+          <div class="progress-track-sm"><div class="progress-fill-sm" id="daily-fill"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Dreapta: aprobări + evenimente -->
+    <div class="card">
+      <div class="card-title">
+        <span>Aprobări în așteptare</span>
+        <span class="ev-meta" id="approval-message"></span>
+      </div>
+      <div id="approvals-container"></div>
+
+      <div class="card-title"><span>Evenimente</span></div>
+      <div class="events-list" id="events-list"></div>
+    </div>
+  </div>
+
+<script>
+  // Served by the Circuit Breaker server; opened as a file, it talks to localhost.
+  const API = location.protocol === "file:" ? "http://127.0.0.1:3000" : "";
+  const OWNER_TOKEN = "tok-owner";
+  const POLL_MS = 500;
+  const MAX_EVENT_ROWS = 100;
+
+  const STATUS_LABEL = { ok: "OK", at_risk: "La risc", recovering: "Recuperare", safe_mode: "Safe mode" };
+
+  // Event kind → colour of the row in the feed.
+  const KIND_CLASS = {
+    allowed: "ev-green", approved: "ev-green",
+    needs_approval: "ev-yellow", approval_requested: "ev-yellow", honeypot_login: "ev-yellow",
+    safe_mode: "ev-blue", admin: "ev-blue",
+    blocked: "ev-red", denied: "ev-red", scope_violation: "ev-red", honeypot_change: "ev-red",
+    inconsistent_reading: "ev-red", token_revoked: "ev-red", lease_refused: "ev-red",
+  };
+
+  let lastEventId = 0;
+
+  const byId = (id) => document.getElementById(id);
+
+  // Event and ticket text can come from an attacker, so it is only ever set as textContent.
+  function element(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  async function request(method, path, body) {
+    const options = { method, cache: "no-store", signal: AbortSignal.timeout(3000) };
+    if (method !== "GET") {
+      options.headers = { "Content-Type": "application/json", "X-Token": OWNER_TOKEN };
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetch(API + path, options);
+    const json = await response.json().catch(() => null);
+    if (!response.ok) throw new Error((json && json.reason) || response.status);
+    return json;
+  }
+
+  async function postAdmin(path, body) {
+    try {
+      await request("POST", path, body);
+    } catch (error) {
+      console.error(path, error);
+      alert("Comanda a eșuat: " + error.message);
+    }
+  }
+
+  async function resetDemo() {
+    await postAdmin("/api/admin/reset", {});
+    byId("ai-alert-card").style.display = "none";
+  }
+
+  async function answerApproval(id, approve) {
+    try {
+      const reply = await request("POST", "/api/approvals/" + id, { approve });
+      // A "block" on approve means it could not be carried out now; the request stays pending.
+      byId("approval-message").textContent =
+        approve && reply.decision === "block" ? `#${id} nu poate fi aplicată acum: ${reply.reason}` : "";
+    } catch (error) {
+      byId("approval-message").textContent = `#${id}: ${error.message}`;
+    }
+  }
+
+  function showState(state) {
+    byId("offline-banner").style.display = state.coordinator_online ? "none" : "block";
+
+    const badge = byId("defense-badge");
+    badge.textContent = "Apărare: " + (state.defense_enabled ? "ON" : "OFF");
+    badge.className = "badge " + (state.defense_enabled ? "badge-on" : "badge-off");
+
+    byId("outside-temp").textContent = state.outside_temp_c + " °C";
+    byId("legit-completed").textContent = state.legit_completed;
+    byId("legit-delay").textContent = state.legit_avg_delay_s.toFixed(1);
+
+    byId("stores-grid").replaceChildren(...state.stores.map((s) => {
+      const tile = element("div", undefined, "store-tile store-" + s.status);
+      tile.title = `${s.name} · setpoint ${s.setpoint_c} °C · compresor ${s.compressor_kw} kW` +
+        ` · lease ${s.lease_kw} / cap ${s.hard_cap_kw} kW`;
+      tile.append(
+        element("div", "#" + s.id, "store-id"),
+        element("div", s.kw + " kW", "store-kw"),
+        element("div", s.temp_c.toFixed(1) + " °C" + (s.defrost ? " · defrost" : ""), "store-temp"),
+        element("div", STATUS_LABEL[s.status] || s.status, "store-status-tag"),
+      );
+      return tile;
+    }));
+
+    // approved_kw is the part of kw_at_risk covered by maintenance windows;
+    // it does not count against kw_limit.
+    const b = state.budget;
+    const counted = Math.max(b.kw_at_risk - b.approved_kw, 0);
+    const share = b.kw_limit > 0 ? counted / b.kw_limit : 0;
+    const fill = byId("kw-fill");
+    fill.style.width = Math.min(share, 1) * 100 + "%";
+    fill.style.background = share >= 1 ? "var(--red)" : share > 0.75 ? "var(--yellow)" : "var(--green)";
+    byId("kw-text").textContent = `${b.kw_at_risk} / ${b.kw_limit} kW`;
+    byId("approved-tag").textContent =
+      b.approved_kw > 0 ? `(din care ${b.approved_kw} kW mentenanță aprobată)` : "";
+
+    const dailyShare = b.daily_limit > 0 ? b.daily_used / b.daily_limit : 0;
+    const dailyFill = byId("daily-fill");
+    dailyFill.style.width = Math.min(dailyShare, 1) * 100 + "%";
+    dailyFill.style.background = dailyShare >= 1 ? "var(--red)" : "#38bdf8";
+    byId("daily-text").textContent = `${Math.round(b.daily_used)} / ${b.daily_limit}`;
+
+    showApprovals(state.pending_approvals);
+  }
+
+  function showApprovals(approvals) {
+    if (approvals.length === 0) {
+      byId("approvals-container").replaceChildren(element("div", "Nicio cerere în așteptare.", "ev-meta"));
+      return;
+    }
+    byId("approvals-container").replaceChildren(...approvals.map((a) => {
+      const item = element("div", undefined, "approval-item");
+      const stores = a.store_ids.length === 1 ? "magazinul " + a.store_ids[0] : "magazinele " + a.store_ids.join(", ");
+      const text = element("div", undefined, "approval-text");
+      text.append(
+        element("div", `#${a.id} · ${a.actor}: ${a.field} = ${JSON.stringify(a.value)} pe ${stores}`),
+        element("div", a.reason, "ev-detail"),
+      );
+      const approve = element("button", "Aprobă", "btn btn-green");
+      approve.onclick = () => answerApproval(a.id, true);
+      const deny = element("button", "Respinge", "btn btn-red");
+      deny.onclick = () => answerApproval(a.id, false);
+      const actions = element("div", undefined, "approval-actions");
+      actions.append(approve, deny);
+      item.append(text, actions);
+      return item;
+    }));
+  }
+
+  function showAiAlert(event) {
+    byId("ai-subtitle").textContent =
+      `${event.ts} · ${event.actor}` + (event.store_id === null ? "" : ` → magazinul ${event.store_id}`) +
+      " · tokenul agentului a fost dezactivat";
+    byId("ai-detail").textContent = event.detail;
+    byId("ai-alert-card").style.display = "block";
+  }
+
+  // Adds new events on top of the feed (newest first).
+  function showEvents(events) {
+    const list = byId("events-list");
+    for (const e of events) {
+      if (e.id <= lastEventId) continue;
+      lastEventId = e.id;
+
+      // A reset clears the server's log, so the feed starts again from it.
+      if (e.kind === "admin" && e.reason === "reset") {
+        list.replaceChildren();
+        byId("ai-alert-card").style.display = "none";
+      }
+
+      const row = element("div", undefined, "event-row " + (KIND_CLASS[e.kind] || ""));
+      const top = element("div", undefined, "ev-top");
+      const who = e.actor + (e.actor_type ? ` (${e.actor_type})` : "") +
+        (e.store_id === null ? "" : ` · magazin ${e.store_id}`);
+      top.append(element("span", e.kind.replaceAll("_", " ").toUpperCase()), element("span", `${e.ts} · ${who}`, "ev-meta"));
+      row.append(top, element("div", e.reason, "ev-body"), element("div", e.detail, "ev-detail"));
+      list.prepend(row);
+
+      if (e.kind === "scope_violation") showAiAlert(e);
+    }
+    while (list.children.length > MAX_EVENT_ROWS) list.lastChild.remove();
+  }
+
+  // The next poll starts only after this one ends, so requests never pile up.
+  async function poll() {
+    try {
+      const [state, events] = await Promise.all([
+        request("GET", "/api/state"),
+        request("GET", "/api/events?since=" + lastEventId),
+      ]);
+      showState(state);
+      showEvents(events);
+      byId("conn-status").textContent = "live";
+    } catch (error) {
+      console.error(error);
+      byId("conn-status").textContent = "server indisponibil, se reîncearcă…";
+    }
+    setTimeout(poll, POLL_MS);
+  }
+
+  poll();
+</script>
+</body>
+</html>
