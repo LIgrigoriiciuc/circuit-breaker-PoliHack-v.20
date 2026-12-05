@@ -2,6 +2,7 @@
 //! Telegram (see telegram.rs). Alerts only report; they never block anything.
 
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Display;
 
 use std::sync::mpsc::SyncSender;
 
@@ -134,6 +135,19 @@ pub fn blocked_command(state: &mut AppState, who: &str, store_ids: &[u32]) {
     raise(state, "repeated_blocks", single, detail);
 }
 
+/// The owner token changed a setting. Every change is reported on its own: if
+/// the token is stolen, this is how the real owner hears about it.
+pub fn settings_changed(
+    state: &mut AppState,
+    store_id: Option<u32>,
+    field: &str,
+    old: impl Display,
+    new: impl Display,
+) {
+    let detail = format!("settings changed by owner: {field} {old} -> {new}");
+    raise(state, "settings_changed", store_id, detail);
+}
+
 /// Reports the at-once budget going above its warning share, once until it is
 /// back at or below it. Capacity in approved windows counts: it is at risk too.
 pub fn check_budget(state: &mut AppState) {
@@ -161,7 +175,7 @@ mod tests {
 
     use super::*;
     use crate::gate::Command;
-    use crate::{coordinator, honeypot, normal, sim};
+    use crate::{config, coordinator, honeypot, normal, sim};
 
     fn defrost(state: &mut AppState, token: &str, store_id: u32) {
         let cmd: Command = serde_json::from_value(json!({
@@ -187,6 +201,81 @@ mod tests {
             .filter(|e| e.kind == EventKind::Alert && e.reason == reason)
             .map(|e| e.detail.as_str())
             .collect()
+    }
+
+    #[test]
+    fn switching_the_defense_is_reported_and_off_always_is() {
+        let mut state = AppState::new();
+        state.set_defense(true); // already on: nothing changed
+        assert!(alerts(&state, "settings_changed").is_empty());
+        state.set_defense(false);
+        state.set_defense(false);
+        state.set_defense(true);
+        assert_eq!(
+            alerts(&state, "settings_changed"),
+            [
+                "settings changed by owner: defense on -> off",
+                "settings changed by owner: defense off -> off",
+                "settings changed by owner: defense off -> on",
+            ]
+        );
+    }
+
+    #[test]
+    fn switching_normal_operations_is_reported_when_it_changes() {
+        let mut state = AppState::new();
+        state.set_normal(true);
+        state.set_normal(false);
+        state.set_normal(false);
+        state.set_normal(true);
+        assert_eq!(
+            alerts(&state, "settings_changed"),
+            [
+                "settings changed by owner: normal_ops on -> off",
+                "settings changed by owner: normal_ops off -> on",
+            ]
+        );
+    }
+
+    #[test]
+    fn unlocking_is_reported_when_it_unlocks_something() {
+        let mut state = AppState::new();
+        state.unlock();
+        assert!(alerts(&state, "settings_changed").is_empty());
+        state.enter_safe_mode(|s| s.id == 3 || s.id == 7);
+        state.unlock();
+        assert_eq!(
+            alerts(&state, "settings_changed"),
+            ["settings changed by owner: safe_mode_stores 3, 7 -> none"]
+        );
+    }
+
+    #[test]
+    fn every_changed_limit_is_reported_with_old_and_new() {
+        let mut state = AppState::new();
+        let put = |state: &mut AppState, body| {
+            config::update(state, &serde_json::from_value(body).unwrap()).map(|ids| ids.len())
+        };
+        let body = json!({ "kw_limit": 120, "daily_limit": 6000,
+            "stores": [{ "id": 2, "hard_cap_kw": 10 }] });
+        assert_eq!(put(&mut state, body.clone()).ok(), Some(2));
+        assert_eq!(
+            alerts(&state, "settings_changed"),
+            [
+                "settings changed by owner: kw_limit 100 -> 120",
+                "settings changed by owner: hard_cap_kw of store 2 25 -> 10",
+            ]
+        );
+        let on_store_2 = state
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKind::Alert && e.store_id == Some(2));
+        assert_eq!(on_store_2.count(), 1);
+
+        // Sending the same again, or something refused, changes nothing.
+        assert_eq!(put(&mut state, body).ok(), Some(0));
+        assert!(put(&mut state, json!({ "kw_limit": -1 })).is_err());
+        assert_eq!(alerts(&state, "settings_changed").len(), 2);
     }
 
     #[test]

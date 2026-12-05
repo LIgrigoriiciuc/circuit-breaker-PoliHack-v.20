@@ -165,7 +165,7 @@ Backup and Q&A: `cb coordinator off`, `cb attack spoof`, `cb honeypot`, `cb hack
 
 ## Measured results
 
-All results come from the simulation, at 30 °C outside, on the code of commit `11fa061`. Simulation measurements used a temporary test harness that drives the server's own gate, physics and normal-work generator with seeded random numbers; the harness is not committed. Normal work means a routine 6-second defrost about every 40 s, retried about 60 s later when there is no room. The current code has 152 tests (`cargo test`).
+All results come from the simulation, at 30 °C outside, on the code of commit `11fa061`. Simulation measurements used a temporary test harness that drives the server's own gate, physics and normal-work generator with seeded random numbers; the harness is not committed. Normal work means a routine 6-second defrost about every 40 s, retried about 60 s later when there is no room. The current code has 156 tests (`cargo test`).
 
 ### Mass defrost with a stolen contractor token
 

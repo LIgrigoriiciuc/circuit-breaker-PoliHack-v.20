@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::alerts;
 use crate::coordinator;
 use crate::state::{ActorType, AppState, EventKind, SAFE_MAX_C};
 
@@ -165,10 +166,10 @@ fn validate(state: &AppState, update: &Update) -> Result<(), Rejected> {
 }
 
 fn apply(state: &mut AppState, update: &Update) -> Vec<u64> {
-    let mut changes: Vec<(Option<u32>, String)> = Vec::new();
+    let mut changes: Vec<(Option<u32>, String, f64, f64)> = Vec::new();
     let mut note = |store_id, name: &str, old: f64, new: f64| {
         if old != new {
-            changes.push((store_id, format!("{name}: {old} → {new}")));
+            changes.push((store_id, name.to_string(), old, new));
         }
     };
 
@@ -201,15 +202,17 @@ fn apply(state: &mut AppState, update: &Update) -> Vec<u64> {
     coordinator::refresh_leases(state);
     changes
         .into_iter()
-        .map(|(store_id, detail)| {
-            state.log_event(
+        .map(|(store_id, name, old, new)| {
+            let id = state.log_event(
                 EventKind::Admin,
                 "owner",
                 Some(ActorType::Human),
                 store_id,
                 "config_changed",
-                detail,
-            )
+                format!("{name}: {old} → {new}"),
+            );
+            alerts::settings_changed(state, store_id, &name, old, new);
+            id
         })
         .collect()
 }
@@ -252,6 +255,7 @@ mod tests {
         let logged: Vec<(Option<u32>, &str)> = state
             .events
             .iter()
+            .filter(|e| e.kind == EventKind::Admin)
             .map(|e| (e.store_id, e.detail.as_str()))
             .collect();
         assert_eq!(
@@ -262,7 +266,8 @@ mod tests {
                 (Some(1), "hard_cap_kw of store 1: 0 → 20"),
             ]
         );
-        assert!(state.events.iter().all(|e| e.kind == EventKind::Admin));
+        // Each change also alerts the owner (see alerts.rs).
+        assert_eq!(state.events.len(), 6);
         assert_eq!(state.stores[0].lease_kw, 20.0);
     }
 

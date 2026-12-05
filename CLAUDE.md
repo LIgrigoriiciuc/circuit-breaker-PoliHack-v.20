@@ -201,6 +201,9 @@ An `alert` event (`actor: "system"`, `actor_type: null`) is raised once per inci
 | `honeypot_login`, `honeypot_change` | the fake controller is used (the AI trap tool counts as a change) | per kind and actor, until 60 s without another |
 | `inconsistent_reading` | a physically inconsistent reading | each one |
 | `token_revoked` | a token is disabled | each one |
+| `settings_changed` | the owner token changes a setting; detail `settings changed by owner: <field> <old> -> <new>` | each changed field, never merged |
+
+`settings_changed` covers `PUT /api/config` (one alert per changed value, e.g. `kw_limit 100 -> 120`, `hard_cap_kw of store 2 25 -> 10`), `defense on -> off`, `normal_ops on -> off` and unlock (`safe_mode_stores 3, 7 -> none`). Nothing is raised if nothing changed or the update was refused, except that **asking to switch the defense off always alerts** (`defense off -> off` if it already was). Coordinator on/off, outside temperature, spoof, hacked coordinator and reset raise none; a reset restores the defaults and clears the log, alerts included.
 
 - `store_id` is set when the alert is about exactly one store.
 - Callers with a wrong token are named `unauthenticated caller using the name <actor>` (or `unauthenticated callers` for made-up names), never as the actor itself.
