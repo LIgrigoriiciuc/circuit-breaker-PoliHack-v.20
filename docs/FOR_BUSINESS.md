@@ -1,82 +1,88 @@
-# Circuit Breaker, explained for the business side
+# Circuit Breaker: how it works
 
-## What we built
+A 48-hour hackathon prototype. Sections a) to f) describe the design and the behaviour of our software; section h) says what is simulated.
 
-1. Circuit Breaker is designed as one gate box per store, placed between the internet and the old fridge controller, so every remote command has to pass through it.
-2. One coordinator per chain of stores hands out a shared budget, measured in kW of cooling capacity, that limits how much can be put at risk at the same moment and over a day.
-3. The limit applies to a hacker with a stolen password, a tricked AI assistant, a careless contractor, and even a faulty or hijacked coordinator, whose grants to a gate can never exceed the cap the owner set for that store.
-4. Capacity is freed again only when temperature and compressor readings show that the equipment really recovered.
-5. It is a 48-hour hackathon prototype: the gates and the coordinator run as one program on one laptop, with no real equipment.
+## a) What we install
 
-## What is real and what is simulated
+- **One gate box per store**, between the internet and the old fridge controller. The controller is cabled only to the gate, and its firmware is not changed.
+- **One coordinator per chain**, at headquarters or in the cloud. It shares out the chain's risk budget among the gates.
 
-**Real, working code**
+## b) The 7 checks on every remote command, in order
 
-| Part | What it does |
+| # | Check | Example |
+|---|---|---|
+| 1 | **Who are you?** | A wrong or cancelled login is refused. |
+| 2 | **May you touch this store?** | A contractor responsible for stores 1 to 10 cannot change store 15. |
+| 3 | **Is this setting sensitive?** | Screen brightness passes at once. Defrost or temperature goes on to the next checks. Unknown settings count as sensitive. |
+| 4 | **Is it within the owner's limits?** | Setting a freezer's target to -10 °C is refused; the highest allowed is -16 °C. |
+| 5 | **For AI: does it match the job?** | The repair ticket is for store 12, the AI tries store 14: blocked, and the AI's access is cancelled. |
+| 6 | **Is there budget left?** | About 90 kW is already at risk. Another store costing 15 kW is refused, because the limit is 100. |
+| 7 | **Record it.** | Every decision, allowed or refused, goes into the log. |
+
+Some changes also wait for the owner's approval: every sensitive change by an AI, and any sensitive change to two or more stores at once.
+
+## c) The budget
+
+- The owner sets the most cooling that may be at risk **at once**: 100 kW out of 450 kW in our test chain of 20 stores.
+- A risky command costs **store size × heat factor**. The factor is 1 up to 20 °C outside and 1.5 at 30 °C, so a 10 kW store costs 15 kW on a hot day.
+- A **daily limit** also adds up how long, and by how much, stores were too warm (above -15 °C). It stops a patient attacker who takes one store at a time. It is checked when a new command arrives, so work already allowed can push the total past the limit.
+- Capacity is **released only when recovery is proven**: the temperature sensor reads safe for a while **and** the compressor has actually been running.
+- **Impossible readings are caught**, for example a temperature falling while the compressor is off. The capacity stays counted and the store is locked against remote changes until the owner unlocks it. A lock never switches cooling off. A clever fake that imitates real cooling would pass.
+
+## d) When something fails
+
+| Failure | What happens |
 |---|---|
-| The gate's 7 checks | Every remote command is checked: who is asking, whether they may touch that store, how sensitive the change is, whether it is within the owner's limits and (for AI) matches its task, and whether there is budget left. Every decision is recorded. |
-| The kW budget | Caps how much cooling can be at risk at once. |
-| Physics checks on sensors | Readings that cannot physically happen are not trusted, and the store is locked against remote changes. |
-| Leases when the coordinator is offline | The "coordinator" is the central part that hands out budget. If it is cut off, each store can only use the small share it was already given. |
-| The honeypot | A fake controller login page. Using a stolen login there and trying to change something gets that login cancelled. |
-| The AI scope check | An AI assistant working on one store's repair ticket cannot act on another store. |
-| Modbus TCP to the controllers | Our software can talk to the (simulated) controllers over the network using a standard industrial protocol. |
+| **Coordinator down** | Each gate may use only the allowance it already holds (a "lease"). By default only stores 2, 6, 14 and 18 can have one, up to 25 kW each. It expires after 2 minutes. The other stores refuse risky remote commands. |
+| **Coordinator hacked** | A gate refuses any lease above the maximum the owner set for that store. This is the protection we have against a hijacked coordinator; it does not cover everything such a coordinator could do. |
+| **Gate or power down** | By design, the controller is simply cut off from remote access and the fridges keep running on their local program. We have not tested this on real equipment. |
+| **AI tricked** | It cannot act outside its job's store, and even inside it every risky change waits for the owner. |
 
-**Simulated**
+## e) Traps
 
-- The separate gate boxes: in the demo, all gates and the coordinator are one program.
-- The fridges, controllers, stores, temperatures and sensors.
-- The attackers.
-- The AI agent: it is a script that plays the part, not a real AI model.
-- Logins: fixed demo tokens (one per actor). A real deployment would use per-person logins with MFA; that is out of scope for the demo.
-- The coordinator going offline or being hacked: a switch inside the demo.
+- **Honeypot:** a fake controller login page. A real stolen login used there raises an alert. If it then tries to change something, that login is cancelled and the stores it could reach are locked. Repeated signals within a minute lock the whole chain. Cooling keeps running.
+- **Trap tool for AI:** a decoy action called "defrost all sites" that does nothing. An AI agent that tries it loses its access.
 
-## Our measured numbers
+## f) Day to day
 
-All from our simulation, with 30 °C outside unless stated. They describe our model, not real stores. The test fleet is 20 stores with 450 kW of cooling.
+- Most defrosts are scheduled inside the controller itself and never pass through the gate. The gate checks only **remote** commands.
+- Routine remote work that does not fit the budget is **postponed and retried**, in the demo about a minute later.
+- For bigger jobs the owner can approve a **maintenance window** (about 3 minutes in the demo). It deliberately allows more than the normal limits for the approved stores.
+- To keep the demo short, **one "day" lasts 10 minutes**.
 
-**A stolen contractor login tries to switch many stores into defrost at once**
+## g) Our measured numbers
 
-| Situation | Stores put at risk |
+From our simulation, at 30 °C outside unless stated.
+
+| Scenario | Result |
 |---|---|
-| Without Circuit Breaker | **20** (all of them; counted as 675 kW, because hot weather weighs 1.5 times) |
-| With Circuit Breaker, quiet fleet | **6** (90 kW) |
-| With Circuit Breaker, during normal maintenance (1000 random moments) | 4.5 new ones on average, between 2 and 6 |
+| Stolen contractor login, mass defrost, **without** us | **20 stores** at risk (counted as 675 kW with the heat factor) |
+| The same, **with** us, quiet fleet | **6 stores** (90 kW). That login reaches only 10 stores. |
+| The same, during normal maintenance (1000 random moments) | 4.5 new stores on average, between 2 and 6 |
+| Tricked AI agent | **0 of 19** injected commands got through |
+| Patient attacker (200 runs) | Stopped after 5 stores in 140 runs, 4 in 57, 6 in 2, 3 in 1; on average after 5.9 minutes. Range: 7 to 9 stores at 20 °C, 3 to 6 at 30 °C, 2 to 5 at 40 °C. |
 
-That contractor login can reach only 10 of the 20 stores. With protection on, the access check stops 10 and the budget stops 4 more.
-
-**A tricked AI assistant:** 0 of 19 injected commands got through.
-
-**A patient attacker, one store at a time (200 simulated runs):** stopped by the daily limit after 5 stores in 140 runs, 4 in 57, 6 in 2 and 3 in 1, on average after 5.9 minutes of demo time. Depending on the weather, the attacker gets 7 to 9 stores at 20 °C, 3 to 6 at 30 °C and 2 to 5 at 40 °C.
-
-**What it costs honest work** (200 simulated hours per column, 17,896 routine maintenance requests)
-
-| | One mass attack per hour | One mass attack every 10 minutes |
+| Cost to honest work (200 simulated hours each, 17,896 requests) | One mass attack per hour | One every 10 minutes |
 |---|---|---|
 | Allowed at the first try | 88.5% | 54.7% |
 | Completed by the end of the hour | 100% | 95.5% (807 still waiting) |
-| Average delay, all completed jobs | 39.5 seconds | 146.5 seconds |
-| Average delay, jobs that had to wait | 344 seconds | 343 seconds |
+| Average delay, all completed jobs | 39.5 s | 146.5 s |
+| Average delay, jobs that had to wait | 344 s | 343 s |
 
-Without any attack, all 17,900 routine jobs in a separate run were completed and the daily limit never refused one.
+Without any attack (a separate run), all 17,900 routine jobs were completed and the daily limit never refused one.
 
-## How we compare
+## h) Real and simulated
 
-| | Remote access (Claroty, Xona, Cyolo, BeyondTrust) | Monitoring (Nozomi, Dragos, Armis) | Vendor patches (Danfoss, Copeland) | Circuit Breaker |
-|---|---|---|---|---|
-| Question it answers | WHO may log in? | What's happening on the network? | Is this one device fixed? | HOW MUCH damage can any login do? |
-| Stolen valid login | Gets in | Alerts after the fact | Doesn't help | Capped: max X kW at risk |
-| Tricked AI agent | Not designed for it | Not designed for it | - | Scope check + owner approval |
-| Fake sensor readings | - | Can flag some anomalies | - | Physics check, stays locked until recovery is proven |
-| Central server down/hacked | Depends on cloud | - | - | Each store spends only its own capped lease |
-| Old unpatchable controllers | Partly | Watches only | Needs new firmware | Box in front, controller unchanged |
+- **Real, working code:** the gate's decisions, the budgets, the physics checks, leases, the honeypot, the AI job check, and communication with the controllers over Modbus TCP, a standard industrial protocol.
+- **Simulated:** fridges and controllers, attackers, the AI agent (a script, not a real AI model), and the separate boxes (gates and coordinator run as one program on one laptop). Logins are fixed demo tokens (one per actor). A real deployment would use per-person logins with MFA; that is out of scope for the demo.
 
-## In one line
+## i) What we do NOT do
 
-**They check who gets in. We limit how much damage anyone who gets in can do, measured in kW and checked against physics.**
+- **We would not have stopped the October attacks on our own.** Those controllers were directly on the internet. We protect only controllers that sit behind our box.
+- **No real login or MFA in the demo.**
+- **No physical security.** Someone physically inside the store is the security company's job.
+- **We limit damage, we do not prevent all of it.** An attacker who stays within the budget can still warm several stores.
 
-## Three honest limits a judge might raise
+## j) In one line
 
-1. **"This is not real hardware."** Correct. Fridges, controllers and sensors are simulated with simple physics that has not been validated against real equipment. Our numbers show how the idea behaves in our model.
-2. **"Your logins are not secure."** Correct for the prototype. It uses fixed demo tokens (one per actor). A real deployment would use per-person logins with MFA; that is out of scope for the demo. There is also no encrypted connection.
-3. **"What if someone goes around your box?"** Then it cannot help. If a controller can be reached directly, for example from the internet, changes made that way are neither blocked nor noticed by us. The controllers must be on a separate network that only Circuit Breaker can reach.
+**Others check who gets in. We limit how much damage anyone who gets in can do, in kW, checked against physics.**
