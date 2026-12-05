@@ -3,6 +3,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use plant::{Plant, DEFAULT_OUTSIDE_TEMP_C, STORE_COUNT};
 use serde::{Deserialize, Serialize};
 
 use crate::approvals::Approval;
@@ -13,17 +14,10 @@ use crate::normal::NormalOps;
 
 pub type SharedState = Arc<Mutex<AppState>>;
 
-pub const STORE_COUNT: u32 = 20;
-/// Cooling capacities, repeated across the fleet.
-const CAPACITIES_KW: [f64; 4] = [5.0, 10.0, 25.0, 50.0];
 /// The owner's reference temperature. Remote commands can't change it.
 const BASELINE_TEMP_C: f64 = -18.0;
 /// Above this a store is unsafe, whatever its setpoint says.
 pub const SAFE_MAX_C: f64 = BASELINE_TEMP_C + 3.0;
-const DEFAULT_SETPOINT_C: f64 = BASELINE_TEMP_C;
-/// How long a defrost runs before the controller ends it, unless changed remotely.
-const DEFAULT_DEFROST_TICKS: u64 = 40;
-const DEFAULT_OUTSIDE_TEMP_C: f64 = 30.0;
 /// Owner-set "at once" limit.
 const DEFAULT_KW_LIMIT: f64 = 100.0;
 /// Stores whose gates may hold a lease (used when the coordinator is offline).
@@ -441,9 +435,7 @@ impl AppState {
 }
 
 fn new_store(id: u32) -> Store {
-    let kw = CAPACITIES_KW[(id as usize - 1) % CAPACITIES_KW.len()];
-    // Spread the starting temperatures so the stores don't cycle in lockstep.
-    let temp_c = DEFAULT_SETPOINT_C - 0.5 + f64::from(id % 5) * 0.2;
+    let plant = Plant::factory(id);
     let hard_cap_kw = if LEASED_STORE_IDS.contains(&id) {
         LEASED_HARD_CAP_KW
     } else {
@@ -458,16 +450,16 @@ fn new_store(id: u32) -> Store {
     Store {
         id,
         name: format!("Store {id}"),
-        kw,
-        temp_c,
-        setpoint_c: DEFAULT_SETPOINT_C,
-        sensor_temp_c: temp_c,
-        spoof_c: None,
-        compressor_kw: 0.0,
-        defrost: false,
-        defrost_duration_ticks: DEFAULT_DEFROST_TICKS,
-        defrost_override_ticks: None,
-        defrost_elapsed_ticks: 0,
+        kw: plant.kw,
+        temp_c: plant.temp_c,
+        setpoint_c: plant.setpoint_c,
+        sensor_temp_c: plant.sensor_temp_c,
+        spoof_c: plant.spoof_c,
+        compressor_kw: plant.compressor_kw,
+        defrost: plant.defrost,
+        defrost_duration_ticks: plant.defrost_duration_ticks,
+        defrost_override_ticks: plant.defrost_override_ticks,
+        defrost_elapsed_ticks: plant.defrost_elapsed_ticks,
         status: Status::Ok,
         lease_kw: hard_cap_kw,
         hard_cap_kw,

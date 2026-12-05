@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 axum = "0.8.9"
+plant = { path = "../plant" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 rand = "0.9"
 serde = { version = "1.0.229", features = ["derive"] }

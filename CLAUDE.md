@@ -19,7 +19,7 @@ A hackathon MVP (48h, cybersecurity track, theme: "Multi-Layer Cyber Defense: Di
 ## Workspace layout
 ```
 circuit-breaker/
-├── Cargo.toml        # [workspace] members = ["server", "cli"]
+├── Cargo.toml        # [workspace] members = ["server", "cli", "controller", "plant"]
 ├── CLAUDE.md
 ├── server/src/
 │   ├── main.rs        # startup, router, background sim loop
@@ -33,6 +33,8 @@ circuit-breaker/
 │   ├── normal.rs      # background generator of legitimate contractor work
 │   └── api.rs         # HTTP handlers
 ├── cli/src/main.rs
+├── plant/src/         # shared physics of one store + Modbus register map
+├── controller/src/    # the controllers as a Modbus TCP server (networked mode)
 └── web/               # frontend teammate's dashboard (index.html + JS), served at "/"
                        #   fallback.html: minimal backup dashboard at "/fallback.html"
 ```
@@ -61,6 +63,33 @@ Simple, believable, not scientific. Example rules (tune freely):
 - `sensor_temp_c = temp_c` unless a spoof is active for that store.
 - A defrost ends by itself after the store's defrost duration (default 40 ticks ≈ 20 s; changed with `defrost_duration`).
 - Track **warm degree-ticks** for the daily budget: each tick a store is above safe range adds (temp_c - safe_max), where safe_max is the fixed -15.0 °C.
+
+## Controllers over Modbus TCP (controller binary, networked mode)
+`cargo run -p controller [-- --listen 127.0.0.1:5502]` runs 20 simulated controllers behind one Modbus TCP server: **unit ID = store ID** (1–20). The physics is the same code as the single-process simulation (`plant` crate), one tick every 500 ms. There is no authentication: whoever reaches the port controls the equipment.
+
+Temperatures and powers are **signed 16-bit hundredths** (-18.00 °C = -1800); durations are ticks; flags are 0/1.
+
+Holding registers (read with function 3, write with 6 or 16):
+| addr | name | meaning |
+|---|---|---|
+| 0 | setpoint | °C ×100 |
+| 1 | defrost duration | the store's own, ticks |
+| 2 | defrost | 1 while defrosting; writing 1 starts a defrost afresh |
+| 3 | defrost once | duration of the running defrost only, 0 = the store's own; write 2 and 3 in one request |
+| 4 | sim: spoof active | simulated attacker on the sensor |
+| 5 | sim: spoofed reading | °C ×100 |
+| 6 | sim: outside temperature | °C ×100 |
+| 7 | sim: reset | writing 1 restores the factory state |
+
+Input registers (function 4):
+| addr | name | meaning |
+|---|---|---|
+| 0 | temperature | independent sensor, °C ×100 |
+| 1 | compressor power | kW ×100 |
+| 2 | sample counter | physics ticks, wraps; tells new samples from seen ones |
+| 3 | sim: true temperature | °C ×100; not something real hardware could offer |
+
+Unknown unit → exception 0x0B; bad address → 0x02; flag value above 1 → 0x03; other functions → 0x01.
 
 ## The gate: 7 checks (gate.rs), in this order
 For every `POST /api/command`:

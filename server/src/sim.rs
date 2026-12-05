@@ -1,71 +1,61 @@
-//! Simplified refrigeration physics: believable, not scientific.
+//! The single-process simulation: steps every store with the shared physics
+//! (the `plant` crate) and counts the day's damage.
 
+use plant::{Plant, NOISE_C};
 use rand::Rng;
 
 use crate::state::{AppState, Store, SAFE_MAX_C};
 
-/// Warming per tick while defrosting, at 20 °C outside or cooler.
-const DEFROST_RISE_C: f64 = 0.5;
-/// Extra defrost warming for each degree outside above 20 °C (+30% at 30 °C).
-const HEAT_FACTOR_PER_C: f64 = 0.03;
-const COOLING_C: f64 = 0.3;
-const DRIFT_C: f64 = 0.05;
-const NOISE_C: f64 = 0.02;
-/// Compressor power draw as a share of cooling capacity.
-const COMPRESSOR_SHARE: f64 = 0.25;
-
 /// Advances every store by one tick and accumulates warm degree-ticks.
 pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
-    state.tick += 1;
     let outside = state.outside_temp_c;
-    let mut damage = 0.0;
     for store in &mut state.stores {
         let noise = rng.random_range(-NOISE_C..=NOISE_C);
         step_store(store, outside, noise);
-        // Warmth during an approved maintenance window was planned.
-        if store.window.is_none() {
-            damage += (store.temp_c - SAFE_MAX_C).max(0.0);
-        }
     }
+    count_tick(state);
+}
+
+/// Moves the server's clock on by one tick and adds that tick's warm
+/// degree-ticks to the day.
+pub fn count_tick(state: &mut AppState) {
+    state.tick += 1;
+    let damage = state
+        .stores
+        .iter()
+        // Warmth during an approved maintenance window was planned.
+        .filter(|s| s.window.is_none())
+        .map(|s| (s.temp_c - SAFE_MAX_C).max(0.0))
+        .sum();
     state.record_damage(damage);
 }
 
 fn step_store(store: &mut Store, outside_c: f64, noise_c: f64) {
-    let change = if store.defrost {
-        store.compressor_kw = 0.0;
-        DEFROST_RISE_C * (1.0 + (outside_c - 20.0).max(0.0) * HEAT_FACTOR_PER_C)
-    } else if store.temp_c > store.setpoint_c {
-        store.compressor_kw = store.kw * COMPRESSOR_SHARE;
-        -COOLING_C
-    } else {
-        store.compressor_kw = 0.0;
-        DRIFT_C
+    let mut plant = Plant {
+        kw: store.kw,
+        temp_c: store.temp_c,
+        setpoint_c: store.setpoint_c,
+        sensor_temp_c: store.sensor_temp_c,
+        spoof_c: store.spoof_c,
+        compressor_kw: store.compressor_kw,
+        defrost: store.defrost,
+        defrost_duration_ticks: store.defrost_duration_ticks,
+        defrost_override_ticks: store.defrost_override_ticks,
+        defrost_elapsed_ticks: store.defrost_elapsed_ticks,
     };
-
-    let mut temp = store.temp_c + change + noise_c;
-    // A defrosting store can't get warmer than the air around it.
-    if store.defrost {
-        temp = temp.min(outside_c.max(store.temp_c));
-    }
-    store.temp_c = temp;
-    store.sensor_temp_c = store.spoof_c.unwrap_or(temp);
-
-    // The controller ends a defrost by itself once its duration is up.
-    if store.defrost {
-        store.defrost_elapsed_ticks += 1;
-        let duration = store
-            .defrost_override_ticks
-            .unwrap_or(store.defrost_duration_ticks);
-        if store.defrost_elapsed_ticks >= duration {
-            store.defrost = false;
-            store.defrost_elapsed_ticks = 0;
-            store.defrost_override_ticks = None;
-        }
-    }
+    plant.step(outside_c, noise_c);
+    store.temp_c = plant.temp_c;
+    store.sensor_temp_c = plant.sensor_temp_c;
+    store.compressor_kw = plant.compressor_kw;
+    store.defrost = plant.defrost;
+    store.defrost_override_ticks = plant.defrost_override_ticks;
+    store.defrost_elapsed_ticks = plant.defrost_elapsed_ticks;
 }
 
 #[cfg(test)]
 mod tests {
+    use plant::COMPRESSOR_SHARE;
+
     use super::*;
 
     #[test]
