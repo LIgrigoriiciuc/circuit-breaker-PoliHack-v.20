@@ -30,6 +30,8 @@ async fn main() -> std::io::Result<()> {
         .route("/api/state", get(api::get_state))
         .route("/api/command", post(api::post_command))
         .route("/api/events", get(api::get_events))
+        .route("/api/admin/defense", post(api::post_defense))
+        .route("/api/admin/reset", post(api::post_reset))
         .fallback_service(ServeDir::new(WEB_DIR))
         .layer(CorsLayer::permissive())
         .with_state(state);

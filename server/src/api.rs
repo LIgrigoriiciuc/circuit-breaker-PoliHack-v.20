@@ -69,6 +69,36 @@ pub async fn get_events(
     Json(state.lock().unwrap().events_since(query.since).to_vec())
 }
 
+#[derive(Serialize)]
+pub struct AdminResponse {
+    ok: bool,
+    event_id: u64,
+}
+
+impl AdminResponse {
+    fn ok(event_id: u64) -> Json<Self> {
+        Json(AdminResponse { ok: true, event_id })
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DefenseRequest {
+    enabled: bool,
+}
+
+/// `POST /api/admin/defense`
+pub async fn post_defense(
+    State(state): State<SharedState>,
+    Json(request): Json<DefenseRequest>,
+) -> Json<AdminResponse> {
+    AdminResponse::ok(state.lock().unwrap().set_defense(request.enabled))
+}
+
+/// `POST /api/admin/reset`
+pub async fn post_reset(State(state): State<SharedState>) -> Json<AdminResponse> {
+    AdminResponse::ok(state.lock().unwrap().reset())
+}
+
 fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }

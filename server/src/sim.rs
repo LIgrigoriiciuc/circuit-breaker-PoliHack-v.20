@@ -2,7 +2,7 @@
 
 use rand::Rng;
 
-use crate::state::{AppState, Store};
+use crate::state::{AppState, Store, SAFE_MAX_C};
 
 /// Warming per tick while defrosting, at 20 °C outside or cooler.
 const DEFROST_RISE_C: f64 = 0.5;
@@ -21,7 +21,7 @@ pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
         let noise = rng.random_range(-NOISE_C..=NOISE_C);
         step_store(store, outside, noise);
         // Not yet windowed to 24h; that comes with the daily budget (step 5).
-        state.budget.daily_used += (store.temp_c - store.safe_max_c()).max(0.0);
+        state.budget.daily_used += (store.temp_c - SAFE_MAX_C).max(0.0);
     }
 }
 
@@ -57,7 +57,7 @@ mod tests {
         for _ in 0..1000 {
             tick(&mut state, &mut rng);
         }
-        assert!(state.stores.iter().all(|s| s.temp_c <= s.safe_max_c()));
+        assert!(state.stores.iter().all(|s| s.temp_c <= SAFE_MAX_C));
         assert_eq!(state.budget.daily_used, 0.0);
     }
 
@@ -71,7 +71,19 @@ mod tests {
         }
         let store = &state.stores[0];
         assert_eq!(store.compressor_kw, 0.0);
-        assert!(store.temp_c > store.safe_max_c());
+        assert!(store.temp_c > SAFE_MAX_C);
+        assert!(state.budget.daily_used > 0.0);
+    }
+
+    #[test]
+    fn raising_the_setpoint_does_not_move_the_safety_line() {
+        let mut state = AppState::new();
+        state.stores[0].setpoint_c = 20.0;
+        let mut rng = rand::rng();
+        for _ in 0..200 {
+            tick(&mut state, &mut rng);
+        }
+        assert!(state.stores[0].temp_c > SAFE_MAX_C);
         assert!(state.budget.daily_used > 0.0);
     }
 

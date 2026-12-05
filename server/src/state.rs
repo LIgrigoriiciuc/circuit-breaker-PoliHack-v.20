@@ -9,7 +9,11 @@ pub type SharedState = Arc<Mutex<AppState>>;
 pub const STORE_COUNT: u32 = 20;
 /// Cooling capacities, repeated across the fleet.
 const CAPACITIES_KW: [f64; 4] = [5.0, 10.0, 25.0, 50.0];
-pub const DEFAULT_SETPOINT_C: f64 = -18.0;
+/// The owner's reference temperature. Remote commands can't change it.
+const BASELINE_TEMP_C: f64 = -18.0;
+/// Above this a store is unsafe, whatever its setpoint says.
+pub const SAFE_MAX_C: f64 = BASELINE_TEMP_C + 3.0;
+const DEFAULT_SETPOINT_C: f64 = BASELINE_TEMP_C;
 const DEFAULT_OUTSIDE_TEMP_C: f64 = 30.0;
 /// Owner-set "at once" limit.
 const DEFAULT_KW_LIMIT: f64 = 100.0;
@@ -56,13 +60,6 @@ pub struct Store {
     pub at_risk_kw: f64,
 }
 
-impl Store {
-    /// Above this temperature the store is unsafe.
-    pub fn safe_max_c(&self) -> f64 {
-        self.setpoint_c + 3.0
-    }
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct Budget {
     pub kw_at_risk: f64,
@@ -83,6 +80,7 @@ pub enum ActorType {
 pub enum EventKind {
     Allowed,
     Blocked,
+    Admin,
 }
 
 /// One entry of the audit log, as returned by `GET /api/events`.
@@ -94,7 +92,8 @@ pub struct Event {
     pub kind: EventKind,
     pub actor: String,
     pub actor_type: ActorType,
-    pub store_id: u32,
+    /// `null` for events that aren't about one store.
+    pub store_id: Option<u32>,
     pub reason: String,
     pub detail: String,
 }
@@ -108,8 +107,10 @@ pub struct AppState {
     pub stores: Vec<Store>,
     /// Always empty until approvals are built (step 9).
     pub pending_approvals: Vec<serde_json::Value>,
-    /// Append-only, ids ascending from 1.
+    /// Audit log, ids ascending.
     pub events: Vec<Event>,
+    /// Survives a reset, so ids are never reused.
+    next_event_id: u64,
 }
 
 impl AppState {
@@ -136,6 +137,7 @@ impl AppState {
             stores,
             pending_approvals: Vec::new(),
             events: Vec::new(),
+            next_event_id: 1,
         }
     }
 
@@ -146,11 +148,12 @@ impl AppState {
         kind: EventKind,
         actor: &str,
         actor_type: ActorType,
-        store_id: u32,
+        store_id: Option<u32>,
         reason: &str,
         detail: String,
     ) -> u64 {
-        let id = self.events.len() as u64 + 1;
+        let id = self.next_event_id;
+        self.next_event_id += 1;
         self.events.push(Event {
             id,
             ts: chrono::Local::now().format("%H:%M:%S").to_string(),
@@ -166,8 +169,38 @@ impl AppState {
 
     /// Events with an id greater than `since`, oldest first.
     pub fn events_since(&self, since: u64) -> &[Event] {
-        let start = usize::try_from(since).unwrap_or(usize::MAX);
-        &self.events[start.min(self.events.len())..]
+        let start = self.events.partition_point(|e| e.id <= since);
+        &self.events[start..]
+    }
+
+    /// Owner switch for the "without defense" demo.
+    pub fn set_defense(&mut self, enabled: bool) -> u64 {
+        self.defense_enabled = enabled;
+        let (reason, detail) = if enabled {
+            ("defense_enabled", "defense switched on")
+        } else {
+            ("defense_disabled", "defense switched off")
+        };
+        self.log_admin(reason, detail)
+    }
+
+    /// Back to a fresh, healthy fleet with the defense on and an empty log.
+    pub fn reset(&mut self) -> u64 {
+        let next_event_id = self.next_event_id;
+        *self = AppState::new();
+        self.next_event_id = next_event_id;
+        self.log_admin("reset", "simulation reset")
+    }
+
+    fn log_admin(&mut self, reason: &str, detail: &str) -> u64 {
+        self.log_event(
+            EventKind::Admin,
+            "owner",
+            ActorType::Human,
+            None,
+            reason,
+            detail.to_string(),
+        )
     }
 }
 
@@ -237,7 +270,7 @@ mod tests {
                 EventKind::Allowed,
                 "owner",
                 ActorType::Human,
-                1,
+                Some(1),
                 "test",
                 String::new(),
             );
@@ -253,6 +286,25 @@ mod tests {
         assert_eq!(ids(2), [3]);
         assert!(ids(3).is_empty());
         assert!(ids(u64::MAX).is_empty());
+    }
+
+    #[test]
+    fn reset_restores_the_fleet_without_reusing_event_ids() {
+        let mut state = AppState::new();
+        state.set_defense(false);
+        state.stores[0].defrost = true;
+        state.budget.kw_at_risk = 50.0;
+
+        let reset_id = state.reset();
+
+        assert_eq!(reset_id, 2);
+        assert!(state.defense_enabled);
+        assert!(!state.stores[0].defrost);
+        assert_eq!(state.budget.kw_at_risk, 0.0);
+        // A client that last saw event 1 gets the reset, and nothing stale.
+        let newer: Vec<u64> = state.events_since(1).iter().map(|e| e.id).collect();
+        assert_eq!(newer, [2]);
+        assert_eq!(state.events.len(), 1);
     }
 
     #[test]

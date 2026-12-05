@@ -83,7 +83,7 @@ pub fn handle(state: &mut AppState, cmd: &Command) -> CommandResponse {
         kind,
         &cmd.actor,
         cmd.actor_type,
-        cmd.store_id,
+        Some(cmd.store_id),
         verdict.reason,
         verdict.detail,
     );

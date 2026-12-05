@@ -46,7 +46,7 @@ circuit-breaker/
 - `hard_cap_kw: f64` (owner-set max lease for this gate: 25 kW for stores 2, 6, 14 and 18; 0 for all others)
 - `reachable_by: Vec<String>` (which actors/logins may touch this store)
 
-**Safe range:** temp_c <= setpoint_c + 3.0. Above that = unsafe.
+**Safe range:** temp_c <= -15.0, i.e. a fixed owner baseline of -18.0 °C + 3.0. Above that = unsafe. The baseline is **not** the store's `setpoint_c`: no remote command can move the safety line. The recovery check and the daily count both use it.
 
 ## Simulation (sim.rs), tick every 500 ms
 Simple, believable, not scientific. Example rules (tune freely):
@@ -56,7 +56,7 @@ Simple, believable, not scientific. Example rules (tune freely):
 - Small random noise.
 - `sensor_temp_c = temp_c` unless a spoof is active for that store.
 - Optional: auto-end defrost after N ticks unless an attacker set an extreme duration.
-- Track **warm degree-ticks** for the daily budget: each tick a store is above safe range adds (temp_c - safe_max).
+- Track **warm degree-ticks** for the daily budget: each tick a store is above safe range adds (temp_c - safe_max), where safe_max is the fixed -15.0 °C.
 
 ## The gate: 7 checks (gate.rs), in this order
 For every `POST /api/command`:
@@ -141,6 +141,8 @@ If `defense_enabled == false`: skip checks 2–6 and allow everything (used for 
    "actor_type": "human", "store_id": 2, "reason": "budget_full",
    "detail": "defrost would bring fleet to 150/100 kW" }]
 ```
+Admin actions appear as `kind: "admin"` with `actor: "owner"` and `store_id: null`. Event ids keep increasing across `/api/admin/reset` (the log is cleared, so clients can keep polling with their last `since`).
+
 `kind` ∈ `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `admin`.
 
 **POST /api/command**
@@ -163,6 +165,8 @@ Response: `{ "decision": "allow" | "block" | "needs_approval", "reason": "...", 
 - `POST /api/admin/unlock` `{}` (owner unlocks safe mode)
 - `POST /api/admin/reset` `{}`
 
+Admin endpoints reply `{ "ok": true, "event_id": 43 }`.
+
 **Honeypot**
 - `GET /honeypot/login`, `POST /honeypot/login`, `POST /honeypot/change`
 
@@ -177,7 +181,7 @@ Response: `{ "decision": "allow" | "block" | "needs_approval", "reason": "...", 
 ```
 cb status                    # fleet table in the terminal + budget line
 cb events                    # last 20 events
-cb attack mass-defrost       # stolen tok-ion → defrost every reachable store
+cb attack mass-defrost       # stolen tok-ion → tries to defrost all 20 stores
 cb attack slow               # one store at a time, waiting for recovery (hits daily budget)
 cb attack spoof --store 1    # fake "-18°C, all good" sensor reading
 cb honeypot                  # honeypot login + sensitive change
