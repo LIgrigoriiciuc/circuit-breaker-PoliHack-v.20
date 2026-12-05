@@ -7,6 +7,8 @@ A 48-hour hackathon prototype. Section h) says what is simulated.
 - **One gate box per store**, between the internet and the old fridge controller. The controller is cabled only to the gate; its firmware is not changed.
 - **One coordinator per chain** (headquarters or cloud) shares the risk budget among the gates.
 
+**How does the gate talk to the controller?** Through a cable. The controller's existing network port (Ethernet, Modbus TCP; older models RS-485 serial, Modbus RTU) is plugged into the gate instead of the router. The gate reads the controller's registers every 0.5 s (temperature, compressor, defrost, setpoint) and is the only thing that writes to them, after its checks. Setup once at install: controller address per fridge, controller model (each vendor uses different register numbers, so we'd ship a profile per model; the demo has one), optionally a current clamp on the compressor for an independent power reading, and the owner's limits. Today only Modbus TCP with one register map is implemented.
+
 ## b) The 7 checks on every remote command, in order
 
 | # | Check | Example |

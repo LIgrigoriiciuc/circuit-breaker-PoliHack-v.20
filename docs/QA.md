@@ -19,6 +19,9 @@ It is damage limitation. An attacker under the budget is slowed, not stopped. Th
 **Why 100 kW and 6000 degree-ticks?**
 Demo values tuned on the simulation: 100 kW is about 22% of the 450 kW fleet, and 6000 is about five full defrosts at 30 °C. The owner can change them (`cb config set`, or `PUT /api/config`); every change is logged.
 
+**How does the gate talk to the controller?**
+Through a cable. The controller's existing network port (Ethernet, Modbus TCP; older models RS-485 serial, Modbus RTU) is plugged into the gate instead of the router. The gate reads the controller's registers every 0.5 s (temperature, compressor, defrost, setpoint) and is the only thing that writes to them, after its checks. Setup once at install: controller address per fridge, controller model (each vendor uses different register numbers, so we'd ship a profile per model; the demo has one), optionally a current clamp on the compressor for an independent power reading, and the owner's limits. Today only Modbus TCP with one register map is implemented.
+
 ## Budgets
 
 **What stops an attacker who waits for each store to recover?**
