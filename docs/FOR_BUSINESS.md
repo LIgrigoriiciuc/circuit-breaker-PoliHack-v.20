@@ -2,11 +2,11 @@
 
 ## What we built
 
-1. Circuit Breaker is a protective layer that sits between remote users and the old controllers that run refrigeration across a chain of stores.
-2. It limits how much cooling capacity (measured in kW) anyone with access can put at risk, both at the same moment and over a day.
-3. This applies to a hacker with a stolen password, a tricked AI assistant, a careless contractor, and even a faulty or hijacked part of our own system.
+1. Circuit Breaker is designed as one gate box per store, placed between the internet and the old fridge controller, so every remote command has to pass through it.
+2. One coordinator per chain of stores hands out a shared budget, measured in kW of cooling capacity, that limits how much can be put at risk at the same moment and over a day.
+3. The limit applies to a hacker with a stolen password, a tricked AI assistant, a careless contractor, and even a faulty or hijacked coordinator, whose grants to a gate can never exceed the cap the owner set for that store.
 4. Capacity is freed again only when temperature and compressor readings show that the equipment really recovered.
-5. It is a 48-hour hackathon prototype that runs entirely on one laptop, with no real equipment.
+5. It is a 48-hour hackathon prototype: the gates and the coordinator run as one program on one laptop, with no real equipment.
 
 ## What is real and what is simulated
 
@@ -24,6 +24,7 @@
 
 **Simulated**
 
+- The separate gate boxes: in the demo, all gates and the coordinator are one program.
 - The fridges, controllers, stores, temperatures and sensors.
 - The attackers.
 - The AI agent: it is a script that plays the part, not a real AI model.
