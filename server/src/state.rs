@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::normal::NormalOps;
+
 pub type SharedState = Arc<Mutex<AppState>>;
 
 pub const STORE_COUNT: u32 = 20;
@@ -146,6 +148,8 @@ pub struct AppState {
     next_event_id: u64,
     /// Actors whose token no longer works. Only a reset restores them.
     pub revoked_actors: HashSet<String>,
+    /// Background generator of legitimate work, and its counters.
+    pub normal: NormalOps,
 }
 
 impl AppState {
@@ -174,6 +178,7 @@ impl AppState {
             events: Vec::new(),
             next_event_id: 1,
             revoked_actors: HashSet::new(),
+            normal: NormalOps::default(),
         }
     }
 
@@ -216,6 +221,17 @@ impl AppState {
             ("defense_enabled", "defense switched on")
         } else {
             ("defense_disabled", "defense switched off")
+        };
+        self.log_admin(reason, detail)
+    }
+
+    /// Owner switch for the background generator of legitimate work.
+    pub fn set_normal(&mut self, enabled: bool) -> u64 {
+        self.normal.set_enabled(enabled);
+        let (reason, detail) = if enabled {
+            ("normal_ops_enabled", "normal operations switched on")
+        } else {
+            ("normal_ops_disabled", "normal operations switched off")
         };
         self.log_admin(reason, detail)
     }

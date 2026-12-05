@@ -243,6 +243,14 @@ fn quote(cmd: &Command) -> String {
     )
 }
 
+/// The mock token of an actor, for the server's own simulated users.
+pub fn token_for(actor: &str) -> Option<&'static str> {
+    CREDENTIALS
+        .iter()
+        .find(|&&(name, _, _)| name == actor)
+        .map(|&(_, token, _)| token)
+}
+
 /// Whether this token proves the caller is the owner (used by the admin endpoints).
 pub fn is_owner_token(token: &str) -> bool {
     CREDENTIALS

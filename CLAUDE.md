@@ -28,6 +28,7 @@ circuit-breaker/
 │   ├── gate.rs        # the 7 checks, decision logic
 │   ├── coordinator.rs # budgets, leases, recovery check
 │   ├── honeypot.rs    # fake controller login page + graduated response
+│   ├── normal.rs      # background generator of legitimate contractor work
 │   └── api.rs         # HTTP handlers
 ├── cli/src/main.rs
 └── web/               # frontend teammate's dashboard (index.html + JS), served at "/"
@@ -120,6 +121,9 @@ If `defense_enabled == false`: skip checks 2–6 and allow everything (used for 
 - `POST /api/approvals/{id}` with `{"approve": true|false}` → applies or drops the command → event `approved` / `denied`.
 - Maintenance window: an approved approval can grant a temporary extra budget for a list of stores and a time window.
 
+## Normal operations (normal.rs)
+On by default. About every 20 s a random contractor sends a defrost to a random store in their range, and every 20–60 s a harmless display change. Everything goes through the gate and is logged like any command. `legit_allowed` and `legit_blocked` count these routine **defrosts** only (harmless changes would pad the numbers). `/api/admin/reset` zeroes the counters and switches the generator back on.
+
 ## API contract (the frontend depends on this; do not change shapes without telling the team)
 **GET /api/state**
 ```json
@@ -127,6 +131,8 @@ If `defense_enabled == false`: skip checks 2–6 and allow everything (used for 
   "outside_temp_c": 30,
   "defense_enabled": true,
   "coordinator_online": true,
+  "legit_allowed": 12,
+  "legit_blocked": 3,
   "budget": { "kw_at_risk": 75, "kw_limit": 100, "daily_used": 120, "daily_limit": 400 },
   "stores": [
     { "id": 2, "name": "Store 2", "kw": 10, "temp_c": -17.8, "setpoint_c": -18,
@@ -164,6 +170,7 @@ Response: `{ "decision": "allow" | "block" | "needs_approval", "reason": "...", 
 **Admin (demo controls)**
 Every `/api/admin/*` request must send the header `X-Token: tok-owner`; otherwise the reply is `401 { "ok": false, "reason": "invalid_token" }`.
 - `POST /api/admin/defense` `{ "enabled": false }`
+- `POST /api/admin/normal` `{ "enabled": false }` (background legitimate work)
 - `POST /api/admin/coordinator` `{ "online": false }`
 - `POST /api/admin/outside_temp` `{ "celsius": 30 }`
 - `POST /api/admin/spoof` `{ "store_id": 1, "sensor_temp_c": -18 }` (simulated attacker spoof)
@@ -197,6 +204,7 @@ cb ai trap-tool              # AI agent calls force_defrost_all_sites
 cb hacked-coordinator        # coordinator tries to give store 1 a huge lease
 cb approve <id> | cb deny <id>
 cb defense on|off
+cb normal on|off             # background legitimate contractor work (on by default)
 cb coordinator on|off
 cb heat <celsius>
 cb unlock

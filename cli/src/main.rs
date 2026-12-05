@@ -44,6 +44,8 @@ enum Command {
     },
     /// Switch the defense on or off.
     Defense { mode: OnOff },
+    /// Switch the background stream of legitimate contractor work on or off.
+    Normal { mode: OnOff },
     /// Owner unlocks every store in safe mode.
     Unlock,
     /// Restore a healthy fleet and clear the log.
@@ -106,13 +108,21 @@ fn run(cli: Cli) -> Result<()> {
             client.set_defense(enabled)?;
             println!("Defense is now {}.", if enabled { "ON" } else { "OFF" });
         }
+        Command::Normal { mode } => {
+            let enabled = matches!(mode, OnOff::On);
+            client.set_normal(enabled)?;
+            println!(
+                "Normal operations are now {}.",
+                if enabled { "ON" } else { "OFF" }
+            );
+        }
         Command::Unlock => {
             client.unlock()?;
             println!("Safe mode unlocked. Counted kW is released once recovery is proven.");
         }
         Command::Reset => {
             client.reset()?;
-            println!("Simulation reset: healthy fleet, defense ON.");
+            println!("Simulation reset: healthy fleet, defense ON, normal operations ON.");
         }
     }
     Ok(())

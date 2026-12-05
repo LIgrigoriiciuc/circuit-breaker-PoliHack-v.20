@@ -22,6 +22,7 @@ const TOKEN_HEADER: &str = "x-token";
 pub fn router(state: SharedState) -> Router {
     let admin = Router::new()
         .route("/defense", post(post_defense))
+        .route("/normal", post(post_normal))
         .route("/spoof", post(post_spoof))
         .route("/unlock", post(post_unlock))
         .route("/reset", post(post_reset))
@@ -70,6 +71,9 @@ pub struct StateResponse {
     budget: Budget,
     stores: Vec<Store>,
     pending_approvals: Vec<serde_json::Value>,
+    /// Routine defrosts by the background generator, allowed and refused.
+    legit_allowed: u64,
+    legit_blocked: u64,
 }
 
 /// `GET /api/state`
@@ -97,6 +101,8 @@ pub async fn get_state(State(state): State<SharedState>) -> Json<StateResponse> 
         budget,
         stores,
         pending_approvals: state.pending_approvals.clone(),
+        legit_allowed: state.normal.legit_allowed,
+        legit_blocked: state.normal.legit_blocked,
     })
 }
 
@@ -134,17 +140,26 @@ impl AdminResponse {
     }
 }
 
+/// Body of the on/off admin switches.
 #[derive(Deserialize)]
-pub struct DefenseRequest {
+pub struct SwitchRequest {
     enabled: bool,
 }
 
 /// `POST /api/admin/defense`
 pub async fn post_defense(
     State(state): State<SharedState>,
-    Json(request): Json<DefenseRequest>,
+    Json(request): Json<SwitchRequest>,
 ) -> Json<AdminResponse> {
     AdminResponse::ok(state.lock().unwrap().set_defense(request.enabled))
+}
+
+/// `POST /api/admin/normal`
+pub async fn post_normal(
+    State(state): State<SharedState>,
+    Json(request): Json<SwitchRequest>,
+) -> Json<AdminResponse> {
+    AdminResponse::ok(state.lock().unwrap().set_normal(request.enabled))
 }
 
 #[derive(Deserialize)]
@@ -223,7 +238,7 @@ mod tests {
     #[tokio::test]
     async fn every_admin_endpoint_requires_the_owner_token() {
         let state = state();
-        for path in ["defense", "spoof", "unlock", "reset"] {
+        for path in ["defense", "normal", "spoof", "unlock", "reset"] {
             let path = format!("/api/admin/{path}");
             for token in [None, Some("tok-ion"), Some("tok-ai"), Some("")] {
                 let status = admin_post(&state, &path, token).await;
@@ -232,6 +247,7 @@ mod tests {
         }
         let state = state.lock().unwrap();
         assert!(state.defense_enabled);
+        assert!(state.normal.enabled);
         assert!(state.stores[0].spoof_c.is_none());
         assert!(state.events.iter().all(|e| e.kind == EventKind::Blocked));
     }
@@ -242,6 +258,23 @@ mod tests {
         let status = admin_post(&state, "/api/admin/defense", Some("tok-owner")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(!state.lock().unwrap().defense_enabled);
+    }
+
+    #[tokio::test]
+    async fn owner_can_switch_normal_operations_off() {
+        let state = state();
+        let status = admin_post(&state, "/api/admin/normal", Some("tok-owner")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!state.lock().unwrap().normal.enabled);
+    }
+
+    #[tokio::test]
+    async fn state_reports_the_legitimate_work_counters() {
+        let state = state();
+        state.lock().unwrap().normal.legit_blocked = 2;
+        let json = serde_json::to_value(get_state(State(state)).await.0).unwrap();
+        assert_eq!(json["legit_allowed"], 0);
+        assert_eq!(json["legit_blocked"], 2);
     }
 
     #[tokio::test]

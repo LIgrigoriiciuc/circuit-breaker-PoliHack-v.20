@@ -100,7 +100,12 @@ pub fn budget_lines(state: &State) -> String {
         on_off(state.defense_enabled, "ON", "OFF"),
         on_off(state.coordinator_online, "online", "OFFLINE"),
     );
-    format!("{stores}\n{budget}")
+    let legit = format!(
+        "Legitimate defrosts: {} allowed, {} blocked",
+        paint(color(AnsiColor::Green), &state.legit_allowed.to_string()),
+        paint(color(AnsiColor::Red), &state.legit_blocked.to_string()),
+    );
+    format!("{stores}\n{budget}\n{legit}")
 }
 
 pub fn print_events(events: &[Event]) {

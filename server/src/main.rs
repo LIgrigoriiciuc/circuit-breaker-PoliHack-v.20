@@ -1,6 +1,7 @@
 mod api;
 mod coordinator;
 mod gate;
+mod normal;
 mod sim;
 mod state;
 
@@ -36,7 +37,9 @@ async fn sim_loop(state: SharedState) {
     loop {
         interval.tick().await;
         let mut state = state.lock().unwrap();
-        sim::tick(&mut state, &mut rand::rng());
+        let mut rng = rand::rng();
+        sim::tick(&mut state, &mut rng);
         coordinator::observe(&mut state);
+        normal::tick(&mut state, &mut rng);
     }
 }

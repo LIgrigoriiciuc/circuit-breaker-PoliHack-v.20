@@ -18,6 +18,8 @@ pub struct State {
     pub coordinator_online: bool,
     pub budget: Budget,
     pub stores: Vec<Store>,
+    pub legit_allowed: u64,
+    pub legit_blocked: u64,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +119,10 @@ impl Client {
 
     pub fn set_defense(&self, enabled: bool) -> Result<()> {
         self.admin("defense", &json!({ "enabled": enabled }))
+    }
+
+    pub fn set_normal(&self, enabled: bool) -> Result<()> {
+        self.admin("normal", &json!({ "enabled": enabled }))
     }
 
     pub fn spoof(&self, store_id: u32, sensor_temp_c: f64) -> Result<()> {
