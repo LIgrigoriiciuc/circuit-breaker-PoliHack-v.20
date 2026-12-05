@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::approvals::{self, Queued};
 use crate::coordinator::{self, LeaseError};
 use crate::honeypot::{self, Signal};
-use crate::state::{ActorType, AppState, EventKind, Status, Store};
+use crate::state::{ActorType, AppState, EventKind, Limits, Status, Store};
 
 /// Reason given when the at-once budget has no room.
 pub const BUDGET_FULL: &str = "budget_full";
@@ -50,11 +50,8 @@ const TRAP_FIELD: &str = "force_defrost_all_sites";
 /// Longest piece of ticket text copied into the log.
 const MAX_TICKET_CHARS: usize = 200;
 
-/// Owner limits (check 4).
-/// Kept 1 °C under the safety line, so a store at this setpoint can still recover.
-const MAX_SETPOINT_C: f64 = -16.0;
+/// Owner limit (check 4). The others can be changed: see config.rs.
 const MAX_ALARM_LIMIT_C: f64 = -10.0;
-const MAX_DEFROST_TICKS: u64 = 120;
 
 /// Body of `POST /api/command`.
 #[derive(Debug, Clone, Deserialize)]
@@ -234,7 +231,7 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
             if is_risky(cmd) {
                 coordinator::mark_at_risk(state, index);
             }
-            apply_command(&mut state.stores[index], cmd);
+            apply_command(state, index, cmd);
         }
         return allow("defense_disabled", format!("{what} applied without checks"));
     }
@@ -257,7 +254,9 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
     }
 
     // 4. Within owner limits?
-    if let Err((reason, why)) = check_limits(cmd) {
+    if let Err((reason, why)) =
+        check_limits(&state.limits, &cmd.field, &cmd.value, cmd.duration_ticks)
+    {
         return block(reason, format!("{what}: {why}"));
     }
 
@@ -288,7 +287,7 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
 
     if !is_risky(cmd) {
         for &index in &indices {
-            apply_command(&mut state.stores[index], cmd);
+            apply_command(state, index, cmd);
         }
         return allow("no_added_risk", what);
     }
@@ -328,7 +327,7 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
         );
     }
     coordinator::mark_at_risk(state, index);
-    apply_command(&mut state.stores[index], cmd);
+    apply_command(state, index, cmd);
     allow(
         "within_budget",
         format!("{what}: fleet at {total:.1}/{limit:.0} kW"),
@@ -473,7 +472,7 @@ fn spend_lease(
         ),
         Ok(()) => {
             coordinator::mark_at_risk(state, index);
-            apply_command(&mut state.stores[index], cmd);
+            apply_command(state, index, cmd);
             allow(
                 "within_lease",
                 format!("{what}: coordinator offline, {needed:.1} of {lease:.1} kW lease"),
@@ -534,54 +533,71 @@ pub fn is_sensitive(field: &str) -> bool {
 }
 
 /// Check 4. Unknown fields have no limit here; they are still charged to the budget.
-fn check_limits(cmd: &Command) -> Result<(), (&'static str, String)> {
+pub fn check_limits(
+    limits: &Limits,
+    field: &str,
+    value: &Value,
+    duration_ticks: Option<u64>,
+) -> Result<(), (&'static str, String)> {
     let wrong_type = |expected: &str| ("invalid_value", format!("expected {expected}"));
     let too_high = |max: f64| ("over_owner_limit", format!("must be <= {max} °C"));
 
-    match cmd.field.as_str() {
-        "setpoint" => match cmd.value.as_f64() {
+    match field {
+        "setpoint" => match value.as_f64() {
             None => Err(wrong_type("a number")),
-            Some(v) if v > MAX_SETPOINT_C => Err(too_high(MAX_SETPOINT_C)),
+            Some(v) if v > limits.max_setpoint_c => Err(too_high(limits.max_setpoint_c)),
             Some(_) => Ok(()),
         },
-        "alarm_limit" => match cmd.value.as_f64() {
+        "alarm_limit" => match value.as_f64() {
             None => Err(wrong_type("a number")),
             Some(v) if v > MAX_ALARM_LIMIT_C => Err(too_high(MAX_ALARM_LIMIT_C)),
             Some(_) => Ok(()),
         },
-        "defrost" => match cmd.value.as_bool() {
+        "defrost" => match value.as_bool() {
             None => Err(wrong_type("true or false")),
-            Some(_) => cmd.duration_ticks.map_or(Ok(()), check_duration),
+            Some(_) => duration_ticks.map_or(Ok(()), |t| check_duration(limits, t)),
         },
-        "defrost_duration" => match cmd.value.as_u64() {
+        "defrost_duration" => match value.as_u64() {
             None => Err(wrong_type("a positive whole number of ticks")),
-            Some(v) => check_duration(v),
+            Some(v) => check_duration(limits, v),
         },
         _ => Ok(()),
     }
 }
 
-fn check_duration(ticks: u64) -> Result<(), (&'static str, String)> {
+fn check_duration(limits: &Limits, ticks: u64) -> Result<(), (&'static str, String)> {
+    let max = limits.max_defrost_ticks;
     match ticks {
         0 => Err((
             "invalid_value",
             "expected a positive whole number of ticks".to_string(),
         )),
-        t if t > MAX_DEFROST_TICKS => Err((
-            "over_owner_limit",
-            format!("must be <= {MAX_DEFROST_TICKS} ticks"),
-        )),
+        t if t > max => Err(("over_owner_limit", format!("must be <= {max} ticks"))),
         _ => Ok(()),
     }
 }
 
-fn apply_command(store: &mut Store, cmd: &Command) {
-    apply(store, &cmd.field, &cmd.value, cmd.duration_ticks);
+/// Applies a command that passed the checks (or skipped them: defense off).
+fn apply_command(state: &mut AppState, index: usize, cmd: &Command) {
+    apply(state, index, &cmd.field, &cmd.value, cmd.duration_ticks);
 }
 
 /// Writes the change to the simulated controller. Fields the simulator
 /// doesn't model (and values of the wrong type) change nothing.
-pub fn apply(store: &mut Store, field: &str, value: &Value, duration_ticks: Option<u64>) {
+pub fn apply(
+    state: &mut AppState,
+    index: usize,
+    field: &str,
+    value: &Value,
+    duration_ticks: Option<u64>,
+) {
+    // A defrost started without a duration uses the store's own, which must
+    // not outlast the owner's maximum either.
+    let max = state.limits.max_defrost_ticks;
+    let enforce = state.defense_enabled;
+    let store: &mut Store = &mut state.stores[index];
+    let duration_ticks =
+        duration_ticks.or((enforce && store.defrost_duration_ticks > max).then_some(max));
     match field {
         "setpoint" => {
             if let Some(v) = value.as_f64() {

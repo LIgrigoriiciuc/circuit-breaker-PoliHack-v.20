@@ -28,6 +28,7 @@ circuit-breaker/
 │   ├── gate.rs        # the 7 checks, decision logic
 │   ├── approvals.rs   # pending approvals and maintenance windows
 │   ├── coordinator.rs # budgets, leases, recovery check
+│   ├── config.rs      # owner-set limits: validation and change log
 │   ├── honeypot.rs    # fake controller login page + graduated response
 │   ├── normal.rs      # background generator of legitimate contractor work
 │   └── api.rs         # HTTP handlers
@@ -70,7 +71,7 @@ For every `POST /api/command`:
    - harmless: `display_language`, `display_brightness`
    - **unknown fields are treated as sensitive (fail closed)**
    - harmless fields are allowed immediately (still logged).
-4. **Within owner limits?** Setpoint <= -16.0 (1 °C under the safety line, so recovery stays possible), alarm_limit <= -10.0, defrost_duration 1–120 ticks.
+4. **Within owner limits?** Setpoint <= -16.0 (1 °C under the safety line, so recovery stays possible), alarm_limit <= -10.0, defrost_duration 1–120 ticks. The setpoint and duration limits are defaults the owner can tighten or change through `/api/config`.
 5. **Matches its reason? (AI only)** If `actor_type == "ai"`, the command's `store_id` must equal `ticket.store_id` (a missing ticket never matches). Otherwise block with `scope_violation` and **disable that agent's token**. The event detail quotes the ticket text. A disabled token is refused with `token_revoked` until `/api/admin/reset`. If the ticket source is untrusted (all tickets are untrusted in the MVP), sensitive changes from AI return `needs_approval`. There is no separate switch for approval; turning the defense off skips it.
    - After check 5: a store in safe mode refuses every sensitive change (`store_in_safe_mode`).
 6. **Budget left?** Ask the coordinator (or use the local lease if the coordinator is offline). See below.
@@ -211,6 +212,37 @@ Every `/api/admin/*` request must send the header `X-Token: tok-owner`; otherwis
 
 Admin endpoints reply `{ "ok": true, "event_id": 43 }`.
 
+**Owner config** (both need `X-Token: tok-owner`; otherwise `401 { "ok": false, "reason": "invalid_token" }`)
+
+`GET /api/config`
+```json
+{ "kw_limit": 100, "daily_limit": 6000, "max_setpoint_c": -16, "max_defrost_ticks": 120,
+  "stores": [ { "id": 1, "hard_cap_kw": 0 }, { "id": 2, "hard_cap_kw": 25 } ] }
+```
+(`stores` lists all 20.)
+
+`PUT /api/config` takes the same shape with **only what should change**; `stores` lists only the stores to change.
+```json
+{ "kw_limit": 120, "stores": [ { "id": 2, "hard_cap_kw": 10 } ] }
+```
+Success: `200 { "ok": true, "event_ids": [51, 52], "config": { ...as GET... } }`. `event_ids` is empty if nothing differed.
+Refusal: `400 { "ok": false, "reason": "...", "detail": "text to show the user" }`, or `409` for `coordinator_offline`. Nothing at all is changed.
+
+| reason | when |
+|---|---|
+| `invalid_value` | `kw_limit` or `daily_limit` not > 0; `max_defrost_ticks` < 1; a hard cap < 0; a store listed twice; unknown field, wrong type or bad JSON |
+| `setpoint_limit_too_high` | `max_setpoint_c` > -16 |
+| `unknown_store` | no store with that id |
+| `hard_caps_exceed_limit` | the resulting hard caps add up to more than the resulting `kw_limit` (send both in one request to lower them together) |
+| `coordinator_offline` | limits can't be changed while the gates are cut off |
+
+Details as built (config.rs):
+- Each changed value is one event: `kind: "admin"`, `actor: "owner"`, `reason: "config_changed"`, `detail: "kw_limit: 100 → 120"`; `store_id` is set for hard caps. A refused update is a `blocked` event by `owner` with the reason above.
+- New limits apply at once, leases included. Lowering `kw_limit` or `daily_limit` below what is already used releases nothing and stops nothing; it only refuses new risk.
+- `max_setpoint_c` and `max_defrost_ticks` judge new commands and waiting approvals (rechecked on approval). Existing store settings are left alone, but with the defense on a plain defrost is cut to `max_defrost_ticks` if the store's own duration is longer. Below 12 ticks, routine defrosts are refused.
+- `/api/admin/reset` restores the default limits.
+- `/api/state` already shows the current `kw_limit`, `daily_limit` and `hard_cap_kw`.
+
 **Honeypot**
 - `GET /honeypot/login`, `POST /honeypot/login`, `POST /honeypot/change`
 
@@ -239,6 +271,8 @@ cb defense on|off
 cb normal on|off             # background legitimate contractor work (on by default)
 cb coordinator on|off
 cb heat <celsius>
+cb config show
+cb config set <key> <value>  # kw_limit, daily_limit, max_setpoint_c, max_defrost_ticks, hard_cap.<store id>
 cb unlock
 cb reset
 ```

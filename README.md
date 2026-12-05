@@ -131,6 +131,7 @@ The server listens on all network interfaces and uses fixed demo tokens. Run it 
 | `cb defense on\|off` | with or without Circuit Breaker |
 | `cb normal on\|off` | background legitimate work (on by default) |
 | `cb heat <celsius>`, `cb unlock`, `cb reset` | weather, owner unlock, fresh start |
+| `cb config show`, `cb config set <key> <value>` | owner's limits: both budgets, setpoint and defrost limits, hard caps |
 
 ## Demo script
 
@@ -145,7 +146,7 @@ Backup and Q&A: `cb coordinator off`, `cb attack spoof`, `cb honeypot`, `cb hack
 
 ## Measured results
 
-All results come from the simulation, at 30 °C outside, on the code of commit `11fa061`. Simulation measurements used a temporary test harness that drives the server's own gate, physics and normal-work generator with seeded random numbers; the harness is not committed. Normal work means a routine 6-second defrost about every 40 s, retried about 60 s later when there is no room. `cargo test` runs 116 tests.
+All results come from the simulation, at 30 °C outside, on the code of commit `11fa061`. Simulation measurements used a temporary test harness that drives the server's own gate, physics and normal-work generator with seeded random numbers; the harness is not committed. Normal work means a routine 6-second defrost about every 40 s, retried about 60 s later when there is no room. `cargo test` runs 127 tests.
 
 ### Mass defrost with a stolen contractor token
 

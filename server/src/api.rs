@@ -13,6 +13,7 @@ use serde_json::json;
 use tower_http::cors::CorsLayer;
 
 use crate::approvals::{self, Approval};
+use crate::config::{self, Config};
 use crate::coordinator;
 use crate::gate::{self, Command, CommandResponse};
 use crate::honeypot;
@@ -27,7 +28,8 @@ const OUTSIDE_TEMP_RANGE_C: std::ops::RangeInclusive<f64> = -40.0..=60.0;
 /// Header carrying the owner token on admin requests.
 const TOKEN_HEADER: &str = "x-token";
 
-/// All API routes. Anything added to `admin` or `approvals` requires the owner token.
+/// All API routes. Anything added to `admin`, `approvals` or `config` requires
+/// the owner token.
 pub fn router(state: SharedState) -> Router {
     let admin = Router::new()
         .route("/defense", post(post_defense))
@@ -44,7 +46,12 @@ pub fn router(state: SharedState) -> Router {
         .route("/{id}", post(post_approval))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_owner));
 
+    let config = Router::new()
+        .route("/api/config", get(get_config).put(put_config))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_owner));
+
     Router::new()
+        .merge(config)
         .route("/api/state", get(get_state))
         .route("/api/command", post(post_command))
         .route("/api/events", get(get_events))
@@ -164,6 +171,45 @@ pub async fn get_events(
     Query(query): Query<EventsQuery>,
 ) -> Json<Vec<Event>> {
     Json(state.lock().unwrap().events_since(query.since).to_vec())
+}
+
+/// `GET /api/config` (owner only)
+pub async fn get_config(State(state): State<SharedState>) -> Json<Config> {
+    Json(config::current(&state.lock().unwrap()))
+}
+
+/// `PUT /api/config` (owner only). The body is parsed here, so that a bad one
+/// gets the same kind of answer as a bad value.
+pub async fn put_config(State(state): State<SharedState>, body: String) -> Response {
+    let mut state = state.lock().unwrap();
+    let outcome = match serde_json::from_str::<config::Update>(&body) {
+        Ok(update) => config::update(&mut state, &update),
+        Err(error) => {
+            let refusal = config::Rejected {
+                reason: "invalid_value",
+                detail: error.to_string(),
+            };
+            config::log_rejection(&mut state, &refusal);
+            Err(refusal)
+        }
+    };
+    match outcome {
+        Ok(event_ids) => {
+            let config = config::current(&state);
+            Json(json!({ "ok": true, "event_ids": event_ids, "config": config })).into_response()
+        }
+        Err(refusal) => {
+            let status = if refusal.reason == "coordinator_offline" {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            let body = Json(json!({
+                "ok": false, "reason": refusal.reason, "detail": refusal.detail
+            }));
+            (status, body).into_response()
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -482,6 +528,72 @@ mod tests {
         let status = admin_post(&state, "/api/admin/normal", Some("tok-owner")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(!state.lock().unwrap().normal.enabled);
+    }
+
+    async fn config_request(
+        state: &SharedState,
+        method: Method,
+        token: &str,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri("/api/config")
+            .header("X-Token", token)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = router(state.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_reads_and_changes_the_config() {
+        let state = state();
+        for method in [Method::GET, Method::PUT] {
+            for token in ["", "tok-ion", "tok-ai"] {
+                let (status, _) =
+                    config_request(&state, method.clone(), token, r#"{"kw_limit":900}"#).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {token}");
+            }
+        }
+        assert_eq!(state.lock().unwrap().budget.kw_limit, 100.0);
+
+        let (status, json) = config_request(&state, Method::GET, "tok-owner", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["kw_limit"], 100.0);
+        assert_eq!(json["daily_limit"], 6000.0);
+        assert_eq!(json["max_setpoint_c"], -16.0);
+        assert_eq!(json["max_defrost_ticks"], 120);
+        assert_eq!(json["stores"][1], json!({ "id": 2, "hard_cap_kw": 25.0 }));
+
+        let body = r#"{"kw_limit":120}"#;
+        let (status, json) = config_request(&state, Method::PUT, "tok-owner", body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["config"]["kw_limit"], 120.0);
+        assert_eq!(json["event_ids"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_bad_config_body_is_refused_with_a_reason() {
+        let state = state();
+        for body in [
+            "not json",
+            r#"{"kw_limt":120}"#,
+            r#"{"kw_limit":"120"}"#,
+            r#"{"max_defrost_ticks":-5}"#,
+            r#"{"kw_limit":10}"#,
+        ] {
+            let (status, json) = config_request(&state, Method::PUT, "tok-owner", body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(json["ok"], false);
+            assert!(!json["detail"].as_str().unwrap().is_empty(), "{body}");
+        }
+        assert_eq!(state.lock().unwrap().budget.kw_limit, 100.0);
     }
 
     #[tokio::test]

@@ -1,5 +1,6 @@
 mod api;
 mod approvals;
+mod config;
 mod coordinator;
 mod gate;
 mod honeypot;

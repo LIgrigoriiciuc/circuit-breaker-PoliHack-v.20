@@ -17,7 +17,7 @@ We can't claim that. It helps only where the controllers can be reached solely t
 It is damage limitation. An attacker under the budget is slowed, not stopped. The owner chooses the limit: lower means less damage and more waiting for honest work.
 
 **Why 100 kW and 6000 degree-ticks?**
-Demo values tuned on the simulation: 100 kW is about 22% of the 450 kW fleet, and 6000 is about five full defrosts at 30 °C. A real owner would set them from their own equipment.
+Demo values tuned on the simulation: 100 kW is about 22% of the 450 kW fleet, and 6000 is about five full defrosts at 30 °C. The owner can change them (`cb config set`, or `PUT /api/config`); every change is logged.
 
 ## Budgets
 
@@ -115,7 +115,7 @@ Owner actions need the owner token, and that token is a fixed demo value. There 
 Nothing: state and the event log are in memory.
 
 **How was it tested?**
-116 automated tests (`cargo test`), live runs of the CLI scenarios, and seeded simulations for the figures in the README. The measurement harness was temporary and is not in the repository.
+127 automated tests (`cargo test`), live runs of the CLI scenarios, and seeded simulations for the figures in the README. The measurement harness was temporary and is not in the repository.
 
 **What would you do next?**
 Signed budget receipts, mTLS, signed gate updates, the Rust gate on real hardware, automatic discovery of sensitive fields, and a degree-hour spoilage model.
