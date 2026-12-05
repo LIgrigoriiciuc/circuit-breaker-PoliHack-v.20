@@ -4,6 +4,7 @@ mod ai;
 mod api;
 mod attacks;
 mod honeypot;
+mod leases;
 mod view;
 mod watch;
 
@@ -49,6 +50,15 @@ enum Command {
     Defense { mode: OnOff },
     /// Switch the background stream of legitimate contractor work on or off.
     Normal { mode: OnOff },
+    /// Connect or disconnect the coordinator (simulated network partition).
+    Coordinator { mode: OnOff },
+    /// A compromised coordinator offers a gate a huge lease.
+    HackedCoordinator {
+        #[arg(long, default_value_t = 1)]
+        store: u32,
+        #[arg(long, default_value_t = 500.0)]
+        kw: f64,
+    },
     /// Owner unlocks every store in safe mode.
     Unlock,
     /// Restore a healthy fleet and clear the log.
@@ -120,6 +130,10 @@ fn run(cli: Cli) -> Result<()> {
                 if enabled { "ON" } else { "OFF" }
             );
         }
+        Command::Coordinator { mode } => {
+            leases::set_coordinator(&client, matches!(mode, OnOff::On))?
+        }
+        Command::HackedCoordinator { store, kw } => leases::hacked_coordinator(&client, store, kw)?,
         Command::Unlock => {
             client.unlock()?;
             println!("Safe mode unlocked. Counted kW is released once recovery is proven.");

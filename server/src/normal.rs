@@ -130,8 +130,8 @@ pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
     }
 }
 
-/// Tries a routine defrost. Lack of budget puts it back in the queue; any other
-/// refusal (safe mode, disabled token) ends it.
+/// Tries a routine defrost. Lack of budget or lease puts it back in the queue;
+/// any other refusal (safe mode, disabled token) ends it.
 fn attempt(state: &mut AppState, mut job: Job) {
     let Some(response) = send(
         state,
@@ -151,7 +151,7 @@ fn attempt(state: &mut AppState, mut job: Job) {
         if !job.deferred {
             normal.legit_allowed += 1;
         }
-    } else if response.reason == gate::BUDGET_FULL {
+    } else if gate::is_out_of_budget(&response.reason) {
         if !job.deferred {
             normal.legit_deferred += 1;
             job.deferred = true;
@@ -299,6 +299,45 @@ mod tests {
         assert_eq!(state.normal.legit_deferred, 1);
         assert!(state.normal.waiting.is_empty());
         assert!(state.normal.average_delay_s() > 0.0);
+    }
+
+    #[test]
+    fn work_refused_for_lack_of_a_lease_waits_for_the_coordinator() {
+        let mut state = AppState::new();
+        state.set_coordinator(false);
+        attempt(&mut state, job(1));
+        assert_eq!(state.normal.legit_deferred, 1);
+
+        state.set_coordinator(true);
+        let waiting = state.normal.waiting.remove(0);
+        attempt(&mut state, waiting);
+        assert_eq!(state.normal.legit_completed, 1);
+    }
+
+    #[test]
+    fn fleet_limit_holds_while_the_coordinator_comes_and_goes() {
+        for seed in 0..20 {
+            let mut state = AppState::new();
+            let mut rng = StdRng::seed_from_u64(seed);
+            for _ in 0..4000 {
+                run(&mut state, &mut rng, 1);
+                if rng.random_bool(0.01) {
+                    let online = state.coordinator_online;
+                    state.set_coordinator(!online);
+                }
+                // An eager contractor on top of the routine work.
+                if rng.random_bool(0.2) {
+                    if let Some((actor, store)) = pick_target(&state, &mut rng) {
+                        send(&mut state, actor, store, "defrost", json!(true), None);
+                    }
+                }
+                assert!(
+                    state.budget.kw_at_risk <= state.budget.kw_limit + 1e-9,
+                    "seed {seed}: {} kW",
+                    state.budget.kw_at_risk
+                );
+            }
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! Budget 1: how much cooling capacity may be at risk at once, and the
-//! physics checks that decide when it is released.
+//! Budget 1: how much cooling capacity may be at risk at once, the leases that
+//! stand in for it when the coordinator is unreachable, and the physics checks
+//! that decide when capacity is released.
 
 use crate::honeypot::{self, Signal};
 use crate::state::{AppState, EventKind, Recovery, Status, Store, SAFE_MAX_C};
@@ -8,6 +9,8 @@ use crate::state::{AppState, EventKind, Recovery, Status, Store, SAFE_MAX_C};
 const HEAT_SLOPE_PER_C: f64 = 0.05;
 /// Tolerance for float sums, so spending exactly the limit is allowed.
 const EPSILON_KW: f64 = 1e-9;
+/// How long a lease lasts without renewal (2 minutes).
+pub const LEASE_TICKS: u64 = 240;
 /// Consecutive safe ticks needed before capacity is released (15 s).
 const RECOVERY_TICKS: u32 = 30;
 /// A sensor can't fall this far while the compressor stays off.
@@ -55,6 +58,54 @@ pub fn mark_at_risk(state: &mut AppState, store_index: usize) {
         store.status = Status::AtRisk;
     }
     state.budget.kw_at_risk += cost;
+    if state.coordinator_online {
+        refresh_leases(state);
+    }
+}
+
+/// Grants every gate a fresh lease: the most this store may have at risk if the
+/// coordinator becomes unreachable. Room beyond what a store already holds is
+/// handed out only from the unused fleet budget, in store order, so that going
+/// offline can never push the fleet past its limit.
+pub fn refresh_leases(state: &mut AppState) {
+    let mut unused = (state.budget.kw_limit - state.budget.kw_at_risk).max(0.0);
+    let expires = state.tick + LEASE_TICKS;
+    for store in &mut state.stores {
+        let wanted = (store.hard_cap_kw - store.at_risk_kw).max(0.0);
+        let granted = wanted.min(unused);
+        unused -= granted;
+        store.lease_kw = (store.at_risk_kw + granted).min(store.hard_cap_kw);
+        store.lease_expires_tick = expires;
+    }
+}
+
+/// Drops leases that were not renewed in time. What a store has at risk stays
+/// counted: only physics-checked recovery releases it.
+fn expire_leases(state: &mut AppState) {
+    for store in &mut state.stores {
+        if state.tick >= store.lease_expires_tick {
+            store.lease_kw = 0.0;
+        }
+    }
+}
+
+/// Offline check: may this gate, on its own, make a risky change that adds
+/// `cost_kw`? Everything the store then has at risk must be inside its lease.
+pub fn lease_covers(state: &AppState, store_index: usize, cost_kw: f64) -> Result<(), LeaseError> {
+    let store = &state.stores[store_index];
+    if state.tick >= store.lease_expires_tick {
+        return Err(LeaseError::Expired);
+    }
+    if store.at_risk_kw + cost_kw > store.lease_kw + EPSILON_KW {
+        return Err(LeaseError::Exceeded);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LeaseError {
+    Expired,
+    Exceeded,
 }
 
 /// Looks at every store once per simulation tick: flags physically impossible
@@ -91,6 +142,11 @@ pub fn observe(state: &mut AppState) {
 
     if released {
         state.budget.kw_at_risk = state.stores.iter().map(|s| s.at_risk_kw).sum();
+    }
+    if state.coordinator_online {
+        refresh_leases(state);
+    } else {
+        expire_leases(state);
     }
     for (store_id, what) in inconsistent {
         state.log_event(
@@ -467,6 +523,63 @@ mod tests {
         spoof_during_defrost(&mut state);
         assert_ne!(state.stores[0].status, Status::SafeMode);
         assert_eq!(count(&state, EventKind::InconsistentReading), 0);
+    }
+
+    /// (store id, lease) for the stores that may hold one.
+    fn leases(state: &AppState) -> Vec<(u32, f64)> {
+        state
+            .stores
+            .iter()
+            .filter(|s| s.hard_cap_kw > 0.0)
+            .map(|s| (s.id, s.lease_kw))
+            .collect()
+    }
+
+    #[test]
+    fn with_a_free_budget_every_capped_gate_holds_its_full_lease() {
+        let mut state = AppState::new();
+        run(&mut state, 5);
+        assert_eq!(
+            leases(&state),
+            [(2, 25.0), (6, 25.0), (14, 25.0), (18, 25.0)]
+        );
+        assert!(state
+            .stores
+            .iter()
+            .all(|s| s.hard_cap_kw > 0.0 || s.lease_kw == 0.0));
+    }
+
+    #[test]
+    fn leases_shrink_to_the_unused_budget() {
+        let mut state = AppState::new();
+        mark_at_risk(&mut state, 3); // 75 kW
+        mark_at_risk(&mut state, 0); // 7.5 kW, leaves 17.5
+        assert_eq!(leases(&state), [(2, 17.5), (6, 0.0), (14, 0.0), (18, 0.0)]);
+    }
+
+    #[test]
+    fn offline_leases_expire_without_forgetting_risk() {
+        let mut state = AppState::new();
+        state.set_coordinator(false);
+        defrost(&mut state, 1); // store 2, 15 kW
+        state.stores[1].defrost_duration_ticks = 100_000;
+
+        run(&mut state, LEASE_TICKS as u32 - 1);
+        assert_eq!(state.stores[1].lease_kw, 25.0);
+        assert_eq!(lease_covers(&state, 1, 0.0), Ok(()));
+        run(&mut state, 1);
+        assert_eq!(state.stores[1].lease_kw, 0.0);
+        assert_eq!(lease_covers(&state, 1, 0.0), Err(LeaseError::Expired));
+        assert!((state.budget.kw_at_risk - 15.0).abs() < 1e-9);
+
+        // Only a real recovery releases it, offline or not.
+        state.stores[1].defrost = false;
+        run(&mut state, 400);
+        assert_eq!(state.budget.kw_at_risk, 0.0);
+        assert_eq!(state.stores[1].lease_kw, 0.0);
+
+        state.set_coordinator(true);
+        assert_eq!(state.stores[1].lease_kw, 25.0);
     }
 
     #[test]

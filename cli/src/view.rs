@@ -107,7 +107,11 @@ pub fn budget_lines(state: &State) -> String {
         paint(color(AnsiColor::Green), &state.legit_completed.to_string()),
         state.legit_avg_delay_s,
     );
-    format!("{stores}\n{budget}\n{legit}")
+    let mut lines = format!("{stores}\n{budget}\n{legit}");
+    if !state.coordinator_online {
+        lines = format!("{}\n{lines}", offline_banner(state));
+    }
+    lines
 }
 
 pub fn print_events(events: &[Event]) {
@@ -138,6 +142,23 @@ pub fn event_line(e: &Event, max_detail: usize) -> String {
         clean(&e.actor),
         clean(&e.reason),
     )
+}
+
+/// Shown while the coordinator is unreachable: which gates can still act.
+fn offline_banner(state: &State) -> String {
+    let leases: Vec<String> = state
+        .stores
+        .iter()
+        .filter(|s| s.lease_kw > 0.0)
+        .map(|s| format!("store {}: {:.0} kW", s.id, s.lease_kw))
+        .collect();
+    let leases = if leases.is_empty() {
+        "no gate holds a lease: all risky remote commands are refused".to_string()
+    } else {
+        format!("risky commands only within a lease ({})", leases.join(", "))
+    };
+    let style = color(AnsiColor::BrightWhite).bg_color(Some(AnsiColor::Red.into()));
+    format!("{} {leases}", paint(style, " COORDINATOR OFFLINE "))
 }
 
 /// A store as a solid colored block. The label keeps it readable without color.

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::coordinator::{self, LEASE_TICKS};
 use crate::honeypot::Honeypot;
 use crate::normal::NormalOps;
 
@@ -67,6 +68,9 @@ pub struct Store {
     pub status: Status,
     pub lease_kw: f64,
     pub hard_cap_kw: f64,
+    /// The tick at which the lease runs out unless the coordinator renews it.
+    #[serde(skip)]
+    pub lease_expires_tick: u64,
     /// Actors allowed to touch this store.
     #[serde(skip)]
     pub reachable_by: Vec<String>,
@@ -119,6 +123,7 @@ pub enum EventKind {
     Blocked,
     InconsistentReading,
     SafeMode,
+    LeaseRefused,
     HoneypotLogin,
     ScopeViolation,
     HoneypotChange,
@@ -237,6 +242,28 @@ impl AppState {
             ("defense_disabled", "defense switched off")
         };
         self.log_admin(reason, detail)
+    }
+
+    /// Simulated network partition between the coordinator and every gate.
+    pub fn set_coordinator(&mut self, online: bool) -> u64 {
+        // Gates keep whatever they held when the link dropped, so bring that
+        // up to date first. Reconnecting renews the leases straight away.
+        if self.coordinator_online {
+            coordinator::refresh_leases(self);
+        }
+        self.coordinator_online = online;
+        if online {
+            coordinator::refresh_leases(self);
+            self.log_admin(
+                "coordinator_online",
+                "coordinator reachable: leases renewed",
+            )
+        } else {
+            self.log_admin(
+                "coordinator_offline",
+                "coordinator unreachable: each gate can spend only its own lease",
+            )
+        }
     }
 
     /// Owner switch for the background generator of legitimate work.
@@ -368,6 +395,7 @@ fn new_store(id: u32) -> Store {
         status: Status::Ok,
         lease_kw: hard_cap_kw,
         hard_cap_kw,
+        lease_expires_tick: LEASE_TICKS,
         reachable_by: ["owner", contractor, "ai_agent"].map(String::from).to_vec(),
         at_risk_kw: 0.0,
         recovery: Recovery::default(),

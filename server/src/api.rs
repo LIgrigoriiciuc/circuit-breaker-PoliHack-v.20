@@ -27,6 +27,8 @@ pub fn router(state: SharedState) -> Router {
     let admin = Router::new()
         .route("/defense", post(post_defense))
         .route("/normal", post(post_normal))
+        .route("/coordinator", post(post_coordinator))
+        .route("/hacked_coordinator", post(post_hacked_coordinator))
         .route("/spoof", post(post_spoof))
         .route("/unlock", post(post_unlock))
         .route("/reset", post(post_reset))
@@ -176,6 +178,50 @@ pub async fn post_normal(
 }
 
 #[derive(Deserialize)]
+pub struct CoordinatorRequest {
+    online: bool,
+}
+
+/// `POST /api/admin/coordinator`
+pub async fn post_coordinator(
+    State(state): State<SharedState>,
+    Json(request): Json<CoordinatorRequest>,
+) -> Json<AdminResponse> {
+    AdminResponse::ok(state.lock().unwrap().set_coordinator(request.online))
+}
+
+#[derive(Deserialize)]
+pub struct LeaseRequest {
+    store_id: u32,
+    lease_kw: f64,
+}
+
+/// `POST /api/admin/hacked_coordinator`: a compromised coordinator sends a gate a lease.
+pub async fn post_hacked_coordinator(
+    State(state): State<SharedState>,
+    Json(request): Json<LeaseRequest>,
+) -> Response {
+    let outcome = gate::offer_lease(
+        &mut state.lock().unwrap(),
+        request.store_id,
+        request.lease_kw,
+    );
+    match outcome {
+        Some((true, event_id)) => AdminResponse::ok(event_id).into_response(),
+        Some((false, event_id)) => {
+            Json(json!({ "ok": false, "reason": "above_hard_cap", "event_id": event_id }))
+                .into_response()
+        }
+        None => unknown_store(),
+    }
+}
+
+fn unknown_store() -> Response {
+    let body = Json(json!({ "ok": false, "reason": "unknown_store" }));
+    (StatusCode::NOT_FOUND, body).into_response()
+}
+
+#[derive(Deserialize)]
 pub struct SpoofRequest {
     store_id: u32,
     sensor_temp_c: f64,
@@ -192,10 +238,7 @@ pub async fn post_spoof(
         .spoof_sensor(request.store_id, request.sensor_temp_c);
     match event_id {
         Some(id) => AdminResponse::ok(id).into_response(),
-        None => {
-            let body = Json(json!({ "ok": false, "reason": "unknown_store" }));
-            (StatusCode::NOT_FOUND, body).into_response()
-        }
+        None => unknown_store(),
     }
 }
 
@@ -299,7 +342,8 @@ mod tests {
         if let Some(token) = token {
             request = request.header("X-Token", token);
         }
-        let body = r#"{"enabled":false,"store_id":1,"sensor_temp_c":-18}"#;
+        let body =
+            r#"{"enabled":false,"online":false,"store_id":1,"sensor_temp_c":-18,"lease_kw":500}"#;
         let request = request.body(Body::from(body)).unwrap();
         router(state.clone())
             .oneshot(request)
@@ -311,7 +355,15 @@ mod tests {
     #[tokio::test]
     async fn every_admin_endpoint_requires_the_owner_token() {
         let state = state();
-        for path in ["defense", "normal", "spoof", "unlock", "reset"] {
+        for path in [
+            "defense",
+            "normal",
+            "coordinator",
+            "hacked_coordinator",
+            "spoof",
+            "unlock",
+            "reset",
+        ] {
             let path = format!("/api/admin/{path}");
             for token in [None, Some("tok-ion"), Some("tok-ai"), Some("")] {
                 let status = admin_post(&state, &path, token).await;
@@ -321,6 +373,7 @@ mod tests {
         let state = state.lock().unwrap();
         assert!(state.defense_enabled);
         assert!(state.normal.enabled);
+        assert!(state.coordinator_online);
         assert!(state.stores[0].spoof_c.is_none());
         assert!(state.events.iter().all(|e| e.kind == EventKind::Blocked));
     }
@@ -331,6 +384,21 @@ mod tests {
         let status = admin_post(&state, "/api/admin/defense", Some("tok-owner")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(!state.lock().unwrap().defense_enabled);
+    }
+
+    #[tokio::test]
+    async fn owner_can_take_the_coordinator_offline_and_offer_leases() {
+        let state = state();
+        for path in ["/api/admin/coordinator", "/api/admin/hacked_coordinator"] {
+            assert_eq!(
+                admin_post(&state, path, Some("tok-owner")).await,
+                StatusCode::OK
+            );
+        }
+        let state = state.lock().unwrap();
+        assert!(!state.coordinator_online);
+        assert_eq!(state.stores[0].lease_kw, 0.0);
+        assert_eq!(state.events.last().unwrap().kind, EventKind::LeaseRefused);
     }
 
     #[tokio::test]
