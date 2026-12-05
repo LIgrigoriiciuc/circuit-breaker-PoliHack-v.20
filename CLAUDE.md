@@ -104,7 +104,7 @@ Unknown unit → exception 0x0B; bad address → 0x02; flag value above 1 → 0x
 
 ## The gate: 7 checks (gate.rs), in this order
 For every `POST /api/command`:
-1. **Who are you?** Token must be valid for the actor. (Mock 2FA: a fixed token per actor is fine.)
+1. **Who are you?** Token must be valid for the actor. (Fixed demo tokens (one per actor). A real deployment would use per-person logins with MFA; that is out of scope for the demo.)
 2. **Allowed for this store?** Actor must be in `store.reachable_by`.
 3. **Is this field sensitive?** Look up the sensitive-field map:
    - sensitive: `setpoint`, `defrost`, `defrost_duration`, `alarm_limit`

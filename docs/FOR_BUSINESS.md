@@ -28,7 +28,7 @@
 - The fridges, controllers, stores, temperatures and sensors.
 - The attackers.
 - The AI agent: it is a script that plays the part, not a real AI model.
-- Logins: fixed test passwords, not real two-step verification.
+- Logins: fixed demo tokens (one per actor). A real deployment would use per-person logins with MFA; that is out of scope for the demo.
 - The coordinator going offline or being hacked: a switch inside the demo.
 
 ## Our measured numbers
@@ -78,5 +78,5 @@ Without any attack, all 17,900 routine jobs in a separate run were completed and
 ## Three honest limits a judge might raise
 
 1. **"This is not real hardware."** Correct. Fridges, controllers and sensors are simulated with simple physics that has not been validated against real equipment. Our numbers show how the idea behaves in our model.
-2. **"Your logins are not secure."** Correct for the prototype. It uses fixed test passwords, with no two-step verification and no encrypted connection. A real product would need both.
+2. **"Your logins are not secure."** Correct for the prototype. It uses fixed demo tokens (one per actor). A real deployment would use per-person logins with MFA; that is out of scope for the demo. There is also no encrypted connection.
 3. **"What if someone goes around your box?"** Then it cannot help. If a controller can be reached directly, for example from the internet, changes made that way are neither blocked nor noticed by us. The controllers must be on a separate network that only Circuit Breaker can reach.

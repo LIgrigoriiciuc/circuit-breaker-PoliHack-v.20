@@ -39,8 +39,10 @@ pub fn is_out_of_budget(reason: &str) -> bool {
     .contains(&reason)
 }
 
-/// Mock 2FA: one fixed token per actor. The actor type is part of the identity,
-/// so an AI can't skip AI-only checks by calling itself human.
+/// Fixed demo tokens (one per actor). A real deployment would use per-person
+/// logins with MFA; that is out of scope for the demo.
+/// The actor type is part of the identity, so an AI can't skip AI-only checks by
+/// calling itself human.
 const CREDENTIALS: [(&str, &str, ActorType); 4] = [
     ("owner", "tok-owner", ActorType::Human),
     ("contractor_ion", "tok-ion", ActorType::Human),
