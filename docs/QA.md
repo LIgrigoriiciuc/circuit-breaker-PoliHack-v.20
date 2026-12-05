@@ -98,6 +98,11 @@ Yes: two sensitive changes on the fake controller within 60 s put every store in
 **Why would an attacker find the fake page?**
 In a real network it would sit where scanning finds it. In the demo we visit it with `cb honeypot`.
 
+## Alerts
+
+**How is the owner alerted?**
+The server raises one `alert` event per incident: more than 80% of the kW budget in use, three blocked risky commands by the same caller within 30 s, use of the fake controller, a physically inconsistent reading, or a disabled token. `cb alerts` lists them and `cb watch` highlights them in red. If a Telegram bot token and chat id are set when the server starts, each alert is also sent as a Telegram message; this never delays the gate, and a failed message is only noted on the server console, not retried. There is no email, SMS or phone call, and an alert does not need to be acknowledged.
+
 ## Approvals
 
 **Doesn't an approval just reopen the hole?**
@@ -118,7 +123,7 @@ Owner actions need the owner token. Logins are fixed demo tokens (one per actor)
 Nothing: state and the event log are in memory.
 
 **How was it tested?**
-137 automated tests (`cargo test`), live runs of the CLI scenarios, and seeded simulations for the figures in the README. The measurement harness was temporary and is not in the repository.
+152 automated tests (`cargo test`), live runs of the CLI scenarios, and seeded simulations for the figures in the README. The measurement harness was temporary and is not in the repository.
 
 **What would you do next?**
 Signed budget receipts, mTLS, signed gate updates, the Rust gate on real hardware, automatic discovery of sensitive fields, and a degree-hour spoilage model.

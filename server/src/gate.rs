@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::alerts;
 use crate::approvals::{self, Queued};
 use crate::coordinator::{self, LeaseError};
 use crate::field::Change;
@@ -189,10 +190,26 @@ pub fn handle(state: &mut AppState, cmd: &Command) -> CommandResponse {
     if verdict.kind == EventKind::HoneypotChange {
         honeypot::record_signal(state, Signal::HoneypotChange);
     }
+    if verdict.decision == Decision::Block && is_risky(cmd) {
+        alerts::blocked_command(state, &caller_name(cmd), &targets);
+    }
+    alerts::check_budget(state);
     CommandResponse {
         decision: verdict.decision,
         reason: verdict.reason.to_string(),
         event_id,
+    }
+}
+
+/// Who to name in an alert. A wrong token doesn't make the caller that actor,
+/// and made-up names are lumped together.
+fn caller_name(cmd: &Command) -> String {
+    if authenticated(cmd) {
+        cmd.actor.clone()
+    } else if token_for(&cmd.actor).is_some() {
+        format!("unauthenticated caller using the name {}", cmd.actor)
+    } else {
+        "unauthenticated callers".to_string()
     }
 }
 
@@ -777,7 +794,11 @@ mod tests {
         assert_eq!(state.budget.kw_at_risk, 0.0);
         assert_eq!(
             kinds(&state),
-            [EventKind::ScopeViolation, EventKind::TokenRevoked]
+            [
+                EventKind::ScopeViolation,
+                EventKind::TokenRevoked,
+                EventKind::Alert
+            ]
         );
         assert!(state.events[0].detail.contains(POISON));
 
@@ -831,7 +852,12 @@ mod tests {
         assert_decision(&mut state, &cmd, Decision::Block, "trap_tool");
         assert_eq!(
             kinds(&state),
-            [EventKind::HoneypotChange, EventKind::TokenRevoked]
+            [
+                EventKind::HoneypotChange,
+                EventKind::Alert,
+                EventKind::TokenRevoked,
+                EventKind::Alert
+            ]
         );
         assert!(state.revoked_actors.contains("ai_agent"));
         let waiting: Vec<&str> = state

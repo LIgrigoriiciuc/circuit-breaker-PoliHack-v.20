@@ -120,6 +120,7 @@ The server listens on all network interfaces and uses fixed demo tokens. Run it 
 | Command | What it does |
 |---|---|
 | `cb status` / `cb events` / `cb watch` | fleet table, last 20 events, live view |
+| `cb alerts` | alerts raised for the owner (optionally also sent to Telegram: set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` before starting the server) |
 | `cb attack mass-defrost` | stolen contractor token tries all 20 stores |
 | `cb attack slow` | one store at a time, waiting for recovery (about 6 minutes) |
 | `cb attack spoof --store 1` | defrost, then a fake "all good" sensor reading |
@@ -164,7 +165,7 @@ Backup and Q&A: `cb coordinator off`, `cb attack spoof`, `cb honeypot`, `cb hack
 
 ## Measured results
 
-All results come from the simulation, at 30 °C outside, on the code of commit `11fa061`. Simulation measurements used a temporary test harness that drives the server's own gate, physics and normal-work generator with seeded random numbers; the harness is not committed. Normal work means a routine 6-second defrost about every 40 s, retried about 60 s later when there is no room. The current code has 137 tests (`cargo test`).
+All results come from the simulation, at 30 °C outside, on the code of commit `11fa061`. Simulation measurements used a temporary test harness that drives the server's own gate, physics and normal-work generator with seeded random numbers; the harness is not committed. Normal work means a routine 6-second defrost about every 40 s, retried about 60 s later when there is no room. The current code has 152 tests (`cargo test`).
 
 ### Mass defrost with a stolen contractor token
 
@@ -239,6 +240,7 @@ Stopped by the daily budget after **5 stores** in 140 runs, 4 in 57, 6 in 2 and 
 | `server/src/coordinator.rs` | budgets, leases, recovery and reading checks |
 | `server/src/approvals.rs` | approvals and maintenance windows |
 | `server/src/honeypot.rs` | fake controller and graduated response |
+| `server/src/alerts.rs`, `telegram.rs` | owner alerts and optional Telegram messages |
 | `server/src/sim.rs`, `normal.rs` | physics and legitimate background work |
 | `server/src/api.rs`, `state.rs` | HTTP API and in-memory state |
 | `server/src/config.rs`, `field.rs` | owner's limits; Modbus client for networked mode |

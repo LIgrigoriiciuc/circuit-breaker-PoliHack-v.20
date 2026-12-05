@@ -34,6 +34,8 @@ enum Command {
     Status,
     /// The last 20 events.
     Events,
+    /// Every alert raised for the owner.
+    Alerts,
     /// Live view, refreshed every second. Ctrl+C to quit.
     Watch,
     /// Simulated attacks.
@@ -141,6 +143,15 @@ fn run(cli: Cli) -> Result<()> {
             let skip = events.len().saturating_sub(EVENT_COUNT);
             view::print_events(&events[skip..]);
         }
+        Command::Alerts => {
+            let mut events = client.events()?;
+            events.retain(|e| e.kind == "alert");
+            if events.is_empty() {
+                println!("No alerts.");
+            } else {
+                view::print_events(&events);
+            }
+        }
         Command::Watch => watch::watch(&client),
         Command::Attack { attack } => match attack {
             Attack::MassDefrost => attacks::mass_defrost(&client)?,
@@ -197,6 +208,13 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    /// Features of shared dependencies are merged across the workspace, so
+    /// another crate can break the client: building it must not panic.
+    #[test]
+    fn the_http_client_can_be_built() {
+        assert!(Client::new("http://127.0.0.1:3000").is_ok());
+    }
 
     #[test]
     fn command_line_definition_is_valid() {

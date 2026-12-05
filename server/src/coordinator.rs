@@ -2,6 +2,7 @@
 //! stand in for it when the coordinator is unreachable, and the physics checks
 //! that decide when capacity is released.
 
+use crate::alerts;
 use crate::honeypot::{self, Signal};
 use crate::state::{AppState, EventKind, Recovery, Status, Store, SAFE_MAX_C};
 
@@ -194,6 +195,7 @@ pub fn observe(state: &mut AppState) {
         );
         honeypot::record_signal(state, Signal::InconsistentReading);
     }
+    alerts::check_budget(state);
 }
 
 /// Compares this tick's sensor reading with what the equipment could have done.

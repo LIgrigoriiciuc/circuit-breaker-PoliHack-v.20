@@ -7,6 +7,7 @@ use plant::{Plant, DEFAULT_OUTSIDE_TEMP_C, STORE_COUNT};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
+use crate::alerts::{self, Alerts};
 use crate::approvals::Approval;
 use crate::config;
 use crate::coordinator::{self, LEASE_TICKS};
@@ -168,6 +169,8 @@ pub enum EventKind {
     ScopeViolation,
     HoneypotChange,
     TokenRevoked,
+    /// Something the owner should know about (see alerts.rs).
+    Alert,
     Admin,
 }
 
@@ -215,6 +218,7 @@ pub struct AppState {
     /// Background generator of legitimate work, and its counters.
     pub normal: NormalOps,
     pub honeypot: Honeypot,
+    pub alerts: Alerts,
     /// Simulation ticks since start or reset.
     pub tick: u64,
     /// Warm degree-ticks of each of the last `DAY_TICKS` ticks.
@@ -256,6 +260,7 @@ impl AppState {
             revoked_actors: HashSet::new(),
             normal: NormalOps::default(),
             honeypot: Honeypot::default(),
+            alerts: Alerts::default(),
             tick: 0,
             recent_damage: VecDeque::with_capacity(DAY_TICKS + 1),
             field: None,
@@ -306,8 +311,10 @@ impl AppState {
             actor_type,
             store_id,
             reason: reason.to_string(),
-            detail,
+            detail: detail.clone(),
         });
+        // May log an `alert` right after this event.
+        alerts::on_event(self, kind, actor, store_id, reason, &detail);
         id
     }
 
@@ -366,6 +373,7 @@ impl AppState {
         let next_event_id = self.next_event_id;
         let next_approval_id = self.next_approval_id;
         let field = self.field.take();
+        let outbox = self.alerts.take_outbox();
         let links: Vec<(bool, bool)> = self
             .stores
             .iter()
@@ -376,6 +384,7 @@ impl AppState {
         self.next_approval_id = next_approval_id;
         // A reset doesn't change which controllers can be reached.
         self.field = field;
+        self.alerts.restore_outbox(outbox);
         for (store, (available, reported_lost)) in self.stores.iter_mut().zip(links) {
             store.available = available;
             store.reported_lost = reported_lost;

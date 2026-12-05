@@ -31,6 +31,8 @@ circuit-breaker/
 │   ├── config.rs      # owner-set limits: validation and change log
 │   ├── field.rs       # networked mode: Modbus TCP client to the controllers
 │   ├── honeypot.rs    # fake controller login page + graduated response
+│   ├── alerts.rs      # owner alerts, one per incident
+│   ├── telegram.rs    # optional forwarding of alerts to Telegram
 │   ├── normal.rs      # background generator of legitimate contractor work
 │   └── api.rs         # HTTP handlers
 ├── cli/src/main.rs
@@ -189,6 +191,22 @@ Details as built (approvals.rs):
 - A window covers the approved job only: further risky changes on those stores by anyone but the owner are refused (`maintenance_in_progress`; routine work retries). `defrost: false` always works.
 - Approval ids, like event ids, are not reused after a reset.
 
+## Owner alerts (alerts.rs, telegram.rs)
+An `alert` event (`actor: "system"`, `actor_type: null`) is raised once per incident. Alerts only report; they never block anything.
+
+| reason | raised when | one incident is |
+|---|---|---|
+| `kw_budget_high` | `kw_at_risk` goes above 80% of `kw_limit` (approved window capacity included) | one spell above 80% |
+| `repeated_blocks` | one actor gets 3 blocked risky commands within 30 s; detail `possible attack: <actor> blocked on stores X, Y, Z` | until that actor has had no such block for 30 s |
+| `honeypot_login`, `honeypot_change` | the fake controller is used (the AI trap tool counts as a change) | per kind and actor, until 60 s without another |
+| `inconsistent_reading` | a physically inconsistent reading | each one |
+| `token_revoked` | a token is disabled | each one |
+
+- `store_id` is set when the alert is about exactly one store.
+- Callers with a wrong token are named `unauthenticated caller using the name <actor>` (or `unauthenticated callers` for made-up names), never as the actor itself.
+- Alerts are raised with the defense off too.
+- **Telegram (optional):** if both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set when the server starts, each alert's detail is also sent there as `Circuit Breaker: <detail>`. Sending runs on its own thread; failures are only printed to the server console (never with the token) and are not retried. If more than 100 alerts are waiting, further messages are dropped. Without both variables nothing is sent.
+
 ## Normal operations (normal.rs)
 On by default. About every 40 s a random contractor sends a defrost to a random store in their range, and every 20–60 s a harmless display change. Everything goes through the gate and is logged like any command. A routine defrost asks for `duration_ticks: 12`, which applies to that command only. One refused with `budget_full` is retried about 60 s later, until it gets through; other refusals end it.
 
@@ -226,7 +244,9 @@ Counters (routine **defrosts** only): `legit_allowed` got through at the first a
 ```
 Admin actions appear as `kind: "admin"` with `actor: "owner"`; `store_id` is `null` unless the action targets one store (spoof). Events raised by the server itself (`inconsistent_reading`, `safe_mode`) have `actor: "system"` and `actor_type: null`. Rejected admin requests are `blocked` events with `actor: "unknown"`, `actor_type: null`, `store_id: null`. Event ids keep increasing across `/api/admin/reset` (the log is cleared, so clients can keep polling with their last `since`).
 
-`kind` ∈ `controller_unreachable`, `controller_restored` (networked mode only), `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `admin`.
+`kind` ∈ `controller_unreachable`, `controller_restored` (networked mode only), `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `alert`, `admin`.
+
+`alert` events are described under Owner alerts above.
 
 **POST /api/command**
 ```json
@@ -297,6 +317,7 @@ Details as built (config.rs):
 ```
 cb status                    # fleet table in the terminal + budget line
 cb events                    # last 20 events
+cb alerts                    # every alert raised for the owner
 cb watch                     # live view, every second: store grid + budget + last 5 events
 cb attack mass-defrost       # stolen tok-ion → tries to defrost all 20 stores
 cb attack slow               # one store at a time, waiting for recovery (hits daily budget)

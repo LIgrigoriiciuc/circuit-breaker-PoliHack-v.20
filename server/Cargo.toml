@@ -14,6 +14,8 @@ serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 tokio-modbus = { version = "0.17.0", default-features = false, features = ["tcp"] }
 tower-http = { version = "0.7.1", features = ["fs", "cors"] }
+# HTTPS for Telegram. Not reqwest: its features would be shared with the CLI's.
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
 
 [dev-dependencies]
 controller = { path = "../controller" }
