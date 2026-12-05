@@ -3,6 +3,7 @@
 mod ai;
 mod api;
 mod attacks;
+mod honeypot;
 mod view;
 mod watch;
 
@@ -42,6 +43,8 @@ enum Command {
         #[command(subcommand)]
         scenario: AiScenario,
     },
+    /// Use a stolen token on the fake controller and watch the response.
+    Honeypot,
     /// Switch the defense on or off.
     Defense { mode: OnOff },
     /// Switch the background stream of legitimate contractor work on or off.
@@ -99,6 +102,7 @@ fn run(cli: Cli) -> Result<()> {
             Attack::MassDefrost => attacks::mass_defrost(&client)?,
             Attack::Spoof { store } => attacks::spoof(&client, store)?,
         },
+        Command::Honeypot => honeypot::visit(&client)?,
         Command::Ai { scenario } => match scenario {
             AiScenario::PoisonedTicket => ai::poisoned_ticket(&client)?,
             AiScenario::TrapTool => ai::trap_tool(&client)?,

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::coordinator;
+use crate::honeypot::{self, Signal};
 use crate::state::{ActorType, AppState, EventKind, Status, Store};
 
 /// Reason given when the at-once budget has no room.
@@ -125,6 +126,9 @@ pub fn handle(state: &mut AppState, cmd: &Command) -> CommandResponse {
     if verdict.revoke {
         state.revoke_token(&cmd.actor, cmd.actor_type, verdict.reason);
     }
+    if verdict.kind == EventKind::HoneypotChange {
+        honeypot::record_signal(state, Signal::HoneypotChange);
+    }
     CommandResponse {
         decision: verdict.decision,
         reason: verdict.reason.to_string(),
@@ -180,7 +184,7 @@ fn decide(state: &mut AppState, cmd: &Command) -> Verdict {
     }
 
     // 3. Is this field sensitive? Anything not known to be harmless is.
-    if HARMLESS_FIELDS.contains(&cmd.field.as_str()) {
+    if !is_sensitive(&cmd.field) {
         return allow("harmless_field", what);
     }
 
@@ -258,6 +262,14 @@ pub fn token_for(actor: &str) -> Option<&'static str> {
         .map(|&(_, token, _)| token)
 }
 
+/// Whose real credential this is, revoked or not.
+pub fn identify(username: &str, token: &str) -> Option<(&'static str, ActorType)> {
+    CREDENTIALS
+        .iter()
+        .find(|&&(actor, expected, _)| actor == username && expected == token)
+        .map(|&(actor, _, actor_type)| (actor, actor_type))
+}
+
 /// Whether this token proves the caller is the owner (used by the admin endpoints).
 pub fn is_owner_token(token: &str) -> bool {
     CREDENTIALS
@@ -274,9 +286,13 @@ fn authenticated(cmd: &Command) -> bool {
 /// Sensitive commands put capacity at risk, except ending a defrost,
 /// which only restores cooling and must work even when the budget is full.
 fn is_risky(cmd: &Command) -> bool {
-    let harmless = HARMLESS_FIELDS.contains(&cmd.field.as_str());
     let ends_defrost = cmd.field == "defrost" && cmd.value == Value::Bool(false);
-    !harmless && !ends_defrost
+    is_sensitive(&cmd.field) && !ends_defrost
+}
+
+/// The sensitive-field map: anything not known to be harmless is sensitive.
+pub fn is_sensitive(field: &str) -> bool {
+    !HARMLESS_FIELDS.contains(&field)
 }
 
 /// Check 4. Unknown fields have no limit here; they are still charged to the budget.

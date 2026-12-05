@@ -16,6 +16,7 @@ const COMPRESSOR_SHARE: f64 = 0.25;
 
 /// Advances every store by one tick and accumulates warm degree-ticks.
 pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
+    state.tick += 1;
     let outside = state.outside_temp_c;
     for store in &mut state.stores {
         let noise = rng.random_range(-NOISE_C..=NOISE_C);

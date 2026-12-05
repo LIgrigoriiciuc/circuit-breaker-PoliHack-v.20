@@ -1,6 +1,7 @@
 //! Budget 1: how much cooling capacity may be at risk at once, and the
 //! physics checks that decide when it is released.
 
+use crate::honeypot::{self, Signal};
 use crate::state::{AppState, EventKind, Recovery, Status, Store, SAFE_MAX_C};
 
 /// Extra cost per degree outside above 20 °C (1.5x at 30 °C).
@@ -66,16 +67,25 @@ pub fn observe(state: &mut AppState) {
 
     for store in &mut state.stores {
         let finding = check_reading(store, state.outside_temp_c);
-        if store.status == Status::SafeMode {
+        if store.sensor_distrusted {
             continue; // nothing is released until the owner unlocks
         }
         match finding {
             Some(what) if state.defense_enabled => {
                 store.status = Status::SafeMode;
+                store.sensor_distrusted = true;
                 store.recovery = Recovery::default();
                 inconsistent.push((store.id, what));
             }
-            _ => released |= track_recovery(store),
+            _ => {
+                // Safe mode for another reason (honeypot) still lets a real
+                // recovery release capacity, but stays until unlocked.
+                let locked = store.status == Status::SafeMode;
+                released |= track_recovery(store);
+                if locked {
+                    store.status = Status::SafeMode;
+                }
+            }
         }
     }
 
@@ -99,6 +109,7 @@ pub fn observe(state: &mut AppState) {
             "physically_inconsistent_reading",
             "remote changes to sensitive fields blocked; equipment keeps running".to_string(),
         );
+        honeypot::record_signal(state, Signal::InconsistentReading);
     }
 }
 

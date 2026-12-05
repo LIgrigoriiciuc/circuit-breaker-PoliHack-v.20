@@ -1,10 +1,10 @@
 //! HTTP handlers. Response shapes follow the API contract in CLAUDE.md.
 
 use axum::{
-    extract::{Query, Request, State},
-    http::{HeaderMap, StatusCode},
+    extract::{Form, Query, Request, State},
+    http::{header, HeaderMap, StatusCode},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -13,7 +13,11 @@ use serde_json::json;
 use tower_http::cors::CorsLayer;
 
 use crate::gate::{self, Command, CommandResponse};
+use crate::honeypot;
 use crate::state::{Budget, Event, EventKind, SharedState, Store};
+
+/// Cookie that ties a fake change to the fake login before it.
+const SESSION_COOKIE: &str = "ctrl_session";
 
 /// Header carrying the owner token on admin requests.
 const TOKEN_HEADER: &str = "x-token";
@@ -33,6 +37,11 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/command", post(post_command))
         .route("/api/events", get(get_events))
         .nest("/api/admin", admin)
+        .route(
+            "/honeypot/login",
+            get(get_honeypot_login).post(post_honeypot_login),
+        )
+        .route("/honeypot/change", post(post_honeypot_change))
         .with_state(state)
 }
 
@@ -200,6 +209,66 @@ pub async fn post_reset(State(state): State<SharedState>) -> Json<AdminResponse>
     AdminResponse::ok(state.lock().unwrap().reset())
 }
 
+/// `GET /honeypot/login`
+pub async fn get_honeypot_login() -> Html<&'static str> {
+    Html(honeypot::LOGIN_PAGE)
+}
+
+#[derive(Deserialize)]
+pub struct LoginForm {
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+}
+
+/// `POST /honeypot/login`
+pub async fn post_honeypot_login(
+    State(state): State<SharedState>,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    let session = format!("{:016x}", rand::random::<u64>());
+    let cookie = format!("{SESSION_COOKIE}={session}; Path=/honeypot; HttpOnly; SameSite=Strict");
+    honeypot::login(
+        &mut state.lock().unwrap(),
+        session,
+        &form.username,
+        &form.password,
+    );
+    ([(header::SET_COOKIE, cookie)], Html(honeypot::PANEL_PAGE)).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ChangeForm {
+    #[serde(default)]
+    field: String,
+    #[serde(default)]
+    value: String,
+}
+
+/// `POST /honeypot/change`
+pub async fn post_honeypot_change(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Form(form): Form<ChangeForm>,
+) -> Html<&'static str> {
+    honeypot::change(
+        &mut state.lock().unwrap(),
+        session_from(&headers),
+        &form.field,
+        &form.value,
+    );
+    Html(honeypot::DONE_PAGE)
+}
+
+fn session_from(headers: &HeaderMap) -> Option<&str> {
+    let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
+    cookies.split(';').find_map(|pair| {
+        let (name, value) = pair.trim().split_once('=')?;
+        (name == SESSION_COOKIE).then_some(value)
+    })
+}
+
 fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
@@ -282,6 +351,43 @@ mod tests {
         assert_eq!(json["legit_completed"], 0);
         assert_eq!(json["legit_avg_delay_s"], 0.0);
         assert!(json.get("legit_blocked").is_none());
+    }
+
+    async fn send_form(state: &SharedState, path: &str, body: &str, cookie: &str) -> Response {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("cookie", cookie)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        router(state.clone()).oneshot(request).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn fake_controller_ties_the_change_to_the_login_by_cookie() {
+        let state = state();
+        let page = Request::builder()
+            .uri("/honeypot/login")
+            .body(Body::empty())
+            .unwrap();
+        let response = router(state.clone()).oneshot(page).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = "username=contractor_ion&password=tok-ion";
+        let response = send_form(&state, "/honeypot/login", body, "").await;
+        let cookie = response.headers()["set-cookie"].to_str().unwrap();
+        let cookie = cookie.split(';').next().unwrap().to_string();
+
+        let body = "field=setpoint&value=5";
+        let cookie = format!("theme=old; {cookie}");
+        let response = send_form(&state, "/honeypot/change", body, &cookie).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(state
+            .lock()
+            .unwrap()
+            .revoked_actors
+            .contains("contractor_ion"));
     }
 
     #[tokio::test]
