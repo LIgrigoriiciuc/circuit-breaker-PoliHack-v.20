@@ -1,6 +1,7 @@
 mod api;
 mod coordinator;
 mod gate;
+mod honeypot;
 mod normal;
 mod sim;
 mod state;

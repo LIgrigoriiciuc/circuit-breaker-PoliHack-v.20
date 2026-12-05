@@ -19,7 +19,9 @@ pub struct State {
     pub budget: Budget,
     pub stores: Vec<Store>,
     pub legit_allowed: u64,
-    pub legit_blocked: u64,
+    pub legit_deferred: u64,
+    pub legit_completed: u64,
+    pub legit_avg_delay_s: f64,
 }
 
 #[derive(Deserialize)]
@@ -88,12 +90,16 @@ impl Client {
     }
 
     pub fn defrost_as_stolen_ion(&self, store_id: u32) -> Result<CommandResponse> {
+        self.defrost_as("contractor_ion", "tok-ion", store_id)
+    }
+
+    pub fn defrost_as(&self, actor: &str, token: &str, store_id: u32) -> Result<CommandResponse> {
         self.post(
             "/api/command",
             &json!({
-                "actor": "contractor_ion",
+                "actor": actor,
                 "actor_type": "human",
-                "token": "tok-ion",
+                "token": token,
                 "store_id": store_id,
                 "field": "defrost",
                 "value": true,
@@ -115,6 +121,46 @@ impl Client {
                 "ticket": ticket,
             }),
         )
+    }
+
+    /// Logs on to the fake controller and returns the session cookie it hands out.
+    pub fn honeypot_login(&self, username: &str, password: &str) -> Result<String> {
+        let body = format!("username={username}&password={password}");
+        let response = self.form("/honeypot/login", body, None)?;
+        response
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .map(str::to_string)
+            .ok_or_else(|| "the fake controller sent no session cookie".to_string())
+    }
+
+    pub fn honeypot_change(&self, cookie: &str, field: &str, value: &str) -> Result<()> {
+        let body = format!("field={field}&value={value}");
+        self.form("/honeypot/change", body, Some(cookie))?;
+        Ok(())
+    }
+
+    /// Posts an HTML form. The values here are fixed words that need no encoding.
+    fn form(
+        &self,
+        path: &str,
+        body: String,
+        cookie: Option<&str>,
+    ) -> Result<reqwest::blocking::Response> {
+        let mut request = self
+            .http
+            .post(self.url(path))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body);
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        request
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| e.to_string())
     }
 
     pub fn set_defense(&self, enabled: bool) -> Result<()> {

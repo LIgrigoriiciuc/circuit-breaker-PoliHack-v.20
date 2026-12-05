@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::honeypot::Honeypot;
 use crate::normal::NormalOps;
 
 pub type SharedState = Arc<Mutex<AppState>>;
@@ -57,6 +58,9 @@ pub struct Store {
     pub defrost: bool,
     #[serde(skip)]
     pub defrost_duration_ticks: u64,
+    /// Duration asked for by the command that started the current defrost, if any.
+    #[serde(skip)]
+    pub defrost_override_ticks: Option<u64>,
     /// Ticks spent in the current defrost.
     #[serde(skip)]
     pub defrost_elapsed_ticks: u64,
@@ -71,6 +75,10 @@ pub struct Store {
     pub at_risk_kw: f64,
     #[serde(skip)]
     pub recovery: Recovery,
+    /// Set by a physically inconsistent reading. Until the owner unlocks,
+    /// nothing this sensor says can release capacity.
+    #[serde(skip)]
+    pub sensor_distrusted: bool,
 }
 
 /// What the coordinator has observed about a store (see coordinator.rs).
@@ -111,6 +119,7 @@ pub enum EventKind {
     Blocked,
     InconsistentReading,
     SafeMode,
+    HoneypotLogin,
     ScopeViolation,
     HoneypotChange,
     TokenRevoked,
@@ -150,6 +159,9 @@ pub struct AppState {
     pub revoked_actors: HashSet<String>,
     /// Background generator of legitimate work, and its counters.
     pub normal: NormalOps,
+    pub honeypot: Honeypot,
+    /// Simulation ticks since start or reset.
+    pub tick: u64,
 }
 
 impl AppState {
@@ -179,6 +191,8 @@ impl AppState {
             next_event_id: 1,
             revoked_actors: HashSet::new(),
             normal: NormalOps::default(),
+            honeypot: Honeypot::default(),
+            tick: 0,
         }
     }
 
@@ -258,6 +272,19 @@ impl AppState {
         )
     }
 
+    /// Blocks remote changes on the matching stores. Equipment keeps running.
+    /// Returns how many weren't in safe mode already.
+    pub fn enter_safe_mode(&mut self, matches: impl Fn(&Store) -> bool) -> usize {
+        let mut entered = 0;
+        for store in &mut self.stores {
+            if store.status != Status::SafeMode && matches(store) {
+                store.status = Status::SafeMode;
+                entered += 1;
+            }
+        }
+        entered
+    }
+
     /// Plants a fake sensor reading (simulated attacker). `None` if there is no such store.
     pub fn spoof_sensor(&mut self, store_id: u32, sensor_temp_c: f64) -> Option<u64> {
         let store = self.stores.iter_mut().find(|s| s.id == store_id)?;
@@ -285,10 +312,12 @@ impl AppState {
                 Status::Ok
             };
             store.spoof_c = None;
+            store.sensor_distrusted = false;
             store.sensor_temp_c = store.temp_c;
             store.recovery = Recovery::default();
             unlocked += 1;
         }
+        self.honeypot.forget_signals();
         self.log_admin("unlock", &format!("owner unlocked {unlocked} store(s)"))
     }
 
@@ -334,6 +363,7 @@ fn new_store(id: u32) -> Store {
         compressor_kw: 0.0,
         defrost: false,
         defrost_duration_ticks: DEFAULT_DEFROST_TICKS,
+        defrost_override_ticks: None,
         defrost_elapsed_ticks: 0,
         status: Status::Ok,
         lease_kw: hard_cap_kw,
@@ -341,6 +371,7 @@ fn new_store(id: u32) -> Store {
         reachable_by: ["owner", contractor, "ai_agent"].map(String::from).to_vec(),
         at_risk_kw: 0.0,
         recovery: Recovery::default(),
+        sensor_distrusted: false,
     }
 }
 

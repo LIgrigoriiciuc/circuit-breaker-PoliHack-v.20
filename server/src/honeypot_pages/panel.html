@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FrostMaster RC-200 :: Control Panel</title>
+<style>
+  body { background: #008080; font: 13px "MS Sans Serif", Tahoma, Arial, sans-serif; margin: 0; padding: 48px 12px; }
+  .window { width: 420px; margin: 0 auto; background: #c0c0c0; border: 2px solid; border-color: #fff #404040 #404040 #fff; padding: 3px; }
+  .title { background: linear-gradient(90deg, #000080, #1084d0); color: #fff; font-weight: bold; padding: 3px 6px; }
+  .body { padding: 14px; }
+  .lcd { background: #0b2a0b; color: #52ff5a; font: 14px "Courier New", monospace; border: 2px solid; border-color: #404040 #fff #fff #404040; padding: 8px 10px; white-space: pre; margin-bottom: 14px; }
+  fieldset { border: 2px groove #fff; margin: 0 0 10px; padding: 8px 10px; }
+  input { font: 13px "Courier New", monospace; width: 80px; padding: 2px 4px; border: 2px solid; border-color: #404040 #fff #fff #404040; }
+  button { font: inherit; background: #c0c0c0; padding: 4px 16px; border: 2px solid; border-color: #fff #404040 #404040 #fff; margin-left: 10px; }
+  button:active { border-color: #404040 #fff #fff #404040; }
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="title">FrostMaster RC-200 - Control Panel</div>
+  <div class="body">
+    <div class="lcd">LOG ON ACCEPTED
+CASE 04 TEMP     -18.0 C
+SETPOINT         -18.0 C
+COMPRESSOR       RUN
+DEFROST          OFF</div>
+    <form method="post" action="/honeypot/change">
+      <fieldset>
+        <legend>Setpoint</legend>
+        <input type="hidden" name="field" value="setpoint">
+        <input name="value" value="-18.0"> C
+        <button type="submit">WRITE</button>
+      </fieldset>
+    </form>
+    <form method="post" action="/honeypot/change">
+      <fieldset>
+        <legend>Defrost</legend>
+        <input type="hidden" name="field" value="defrost">
+        <input type="hidden" name="value" value="true">
+        <button type="submit">START DEFROST ALL CASES</button>
+      </fieldset>
+    </form>
+  </div>
+</div>
+</body>
+</html>

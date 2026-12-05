@@ -16,6 +16,7 @@ const COMPRESSOR_SHARE: f64 = 0.25;
 
 /// Advances every store by one tick and accumulates warm degree-ticks.
 pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
+    state.tick += 1;
     let outside = state.outside_temp_c;
     for store in &mut state.stores {
         let noise = rng.random_range(-NOISE_C..=NOISE_C);
@@ -48,9 +49,13 @@ fn step_store(store: &mut Store, outside_c: f64, noise_c: f64) {
     // The controller ends a defrost by itself once its duration is up.
     if store.defrost {
         store.defrost_elapsed_ticks += 1;
-        if store.defrost_elapsed_ticks >= store.defrost_duration_ticks {
+        let duration = store
+            .defrost_override_ticks
+            .unwrap_or(store.defrost_duration_ticks);
+        if store.defrost_elapsed_ticks >= duration {
             store.defrost = false;
             store.defrost_elapsed_ticks = 0;
+            store.defrost_override_ticks = None;
         }
     }
 }

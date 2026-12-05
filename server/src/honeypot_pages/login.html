@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FrostMaster RC-200 :: Remote Access</title>
+<style>
+  body { background: #008080; font: 13px "MS Sans Serif", Tahoma, Arial, sans-serif; margin: 0; padding: 48px 12px; }
+  .window { width: 420px; margin: 0 auto; background: #c0c0c0; border: 2px solid; border-color: #fff #404040 #404040 #fff; padding: 3px; }
+  .title { background: linear-gradient(90deg, #000080, #1084d0); color: #fff; font-weight: bold; padding: 3px 6px; }
+  .body { padding: 14px; }
+  .lcd { background: #0b2a0b; color: #52ff5a; font: 14px "Courier New", monospace; border: 2px solid; border-color: #404040 #fff #fff #404040; padding: 8px 10px; white-space: pre; margin-bottom: 14px; }
+  label { display: inline-block; width: 90px; }
+  input { font: 13px "Courier New", monospace; width: 230px; margin-bottom: 8px; padding: 2px 4px; border: 2px solid; border-color: #404040 #fff #fff #404040; }
+  button { font: inherit; background: #c0c0c0; padding: 4px 22px; border: 2px solid; border-color: #fff #404040 #404040 #fff; margin-left: 94px; }
+  button:active { border-color: #404040 #fff #fff #404040; }
+  .foot { font-size: 11px; color: #333; border-top: 1px solid #808080; margin-top: 14px; padding-top: 8px; }
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="title">FrostMaster RC-200 - Remote Access</div>
+  <div class="body">
+    <div class="lcd">FROSTMASTER  RC-200   FW 2.17
+RACK A  SUCTION   1.2 bar
+CASE 04 TEMP     -18.0 C
+STATUS           ** ONLINE **</div>
+    <form method="post" action="/honeypot/login">
+      <div><label for="u">Operator ID:</label><input id="u" name="username" autocomplete="off"></div>
+      <div><label for="p">Access code:</label><input id="p" name="password" type="password" autocomplete="off"></div>
+      <button type="submit">LOG ON</button>
+    </form>
+    <div class="foot">Authorised service technicians only. Best viewed at 800x600.<br>(c) 1998 FrostMaster Controls</div>
+  </div>
+</div>
+</body>
+</html>

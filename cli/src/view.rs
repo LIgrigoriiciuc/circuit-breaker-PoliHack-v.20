@@ -101,9 +101,11 @@ pub fn budget_lines(state: &State) -> String {
         on_off(state.coordinator_online, "online", "OFFLINE"),
     );
     let legit = format!(
-        "Legitimate defrosts: {} allowed, {} blocked",
+        "Routine defrosts: {} allowed at once, {} deferred, {} completed, average delay {:.1} s",
         paint(color(AnsiColor::Green), &state.legit_allowed.to_string()),
-        paint(color(AnsiColor::Red), &state.legit_blocked.to_string()),
+        paint(color(AnsiColor::Yellow), &state.legit_deferred.to_string()),
+        paint(color(AnsiColor::Green), &state.legit_completed.to_string()),
+        state.legit_avg_delay_s,
     );
     format!("{stores}\n{budget}\n{legit}")
 }
