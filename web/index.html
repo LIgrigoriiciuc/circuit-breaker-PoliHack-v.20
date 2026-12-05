@@ -324,6 +324,85 @@
     .ev-meta { color: var(--muted); font-weight: 600; }
     .ev-body { color: #f8fafc; word-break: break-word; }
     .ev-detail { color: #cbd5e1; font-size: 0.88rem; margin-top: 2px; word-break: break-word; }
+
+    /* Owner alerts */
+    .ev-alert { border-left-color: #fecaca; background: var(--red); }
+    .ev-alert .ev-meta, .ev-alert .ev-detail { color: #fff; }
+
+    #alerts-panel {
+      display: none;
+      background: var(--red);
+      color: #fff;
+      border: 2px solid #f87171;
+      border-radius: 12px;
+      padding: 12px 18px;
+      margin-bottom: 16px;
+    }
+    #alerts-panel.flash { animation: alert-flash 0.5s ease-in-out 3; }
+    @keyframes alert-flash {
+      50% { background: #f87171; box-shadow: 0 0 28px rgba(248, 113, 113, 0.85); }
+    }
+    .alerts-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 1.2rem;
+      font-weight: 800;
+      margin-bottom: 8px;
+    }
+    .alerts-count {
+      background: #fff;
+      color: var(--red);
+      border-radius: 999px;
+      min-width: 28px;
+      padding: 1px 9px;
+      text-align: center;
+      font-size: 0.95rem;
+      font-weight: 900;
+    }
+    #alerts-list { display: flex; flex-direction: column; gap: 6px; }
+    .alert-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 12px;
+      align-items: baseline;
+      background: rgba(0, 0, 0, 0.25);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 0.95rem;
+    }
+    .alert-time { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .alert-title { font-weight: 900; }
+    .alert-detail { flex: 1 1 260px; word-break: break-word; }
+
+    #toasts {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      width: min(360px, calc(100vw - 36px));
+    }
+    .toast {
+      background: var(--red);
+      color: #fff;
+      border: 2px solid #f87171;
+      border-radius: 12px;
+      padding: 12px 16px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+      animation: toast-in 0.25s ease-out;
+    }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(12px); } }
+    .toast .alert-title { margin-bottom: 3px; }
+    .toast .alert-detail { font-size: 0.92rem; }
+
+    .store-tile.store-alerted {
+      outline: 3px solid #fff;
+      outline-offset: 2px;
+      box-shadow: 0 0 18px 6px var(--red);
+    }
   </style>
 </head>
 <body>
@@ -352,6 +431,13 @@
       <button class="btn" onclick="resetDemo()">Reset</button>
     </div>
   </div>
+
+  <!-- Owner alerts: shown once there is at least one -->
+  <div id="alerts-panel">
+    <div class="alerts-header"><span>🚨 Alerts</span><span class="alerts-count" id="alerts-count">0</span></div>
+    <div id="alerts-list"></div>
+  </div>
+  <div id="toasts" aria-live="polite"></div>
 
   <!-- Card AI Prompt Injection (scope_violation) -->
   <div id="ai-alert-card">
@@ -421,9 +507,30 @@
     safe_mode: "ev-blue", admin: "ev-blue",
     blocked: "ev-red", denied: "ev-red", scope_violation: "ev-red", honeypot_change: "ev-red",
     inconsistent_reading: "ev-red", token_revoked: "ev-red", lease_refused: "ev-red",
+    alert: "ev-alert",
   };
 
+  const ALERT_TITLE = {
+    kw_budget_high: "Budget above 80%",
+    repeated_blocks: "Possible attack",
+    honeypot_login: "Honeypot login",
+    honeypot_change: "Honeypot change",
+    inconsistent_reading: "Fake sensor reading",
+    token_revoked: "Access revoked",
+  };
+  const PANEL_ALERTS = 5;
+  const MAX_TOASTS = 4;
+  const TOAST_MS = 6000;
+  const HIGHLIGHT_MS = 6000;
+
   let lastEventId = 0;
+  // Identifies the last event seen, to notice when the server's log was cleared.
+  let lastEventKey = "";
+  // Whatever is already in the log when the page opens is not news.
+  let firstLoad = true;
+  let recentAlerts = []; // newest first
+  let alertCount = 0;
+  const highlighted = new Map(); // store id → time the highlight ends
 
   const byId = (id) => document.getElementById(id);
 
@@ -485,6 +592,7 @@
 
     byId("stores-grid").replaceChildren(...state.stores.map((s) => {
       const tile = element("div", undefined, "store-tile store-" + s.status);
+      if (highlighted.get(s.id) > Date.now()) tile.classList.add("store-alerted");
       tile.title = `${s.name} · setpoint ${s.setpoint_c} °C · compresor ${s.compressor_kw} kW` +
         ` · lease ${s.lease_kw} / cap ${s.hard_cap_kw} kW`;
       tile.append(
@@ -549,18 +657,89 @@
     byId("ai-alert-card").style.display = "block";
   }
 
+  const alertTitle = (event) => ALERT_TITLE[event.reason] || event.reason;
+
+  function showAlertPanel() {
+    byId("alerts-panel").style.display = alertCount > 0 ? "block" : "none";
+    byId("alerts-count").textContent = alertCount;
+    byId("alerts-list").replaceChildren(...recentAlerts.map((e) => {
+      const row = element("div", undefined, "alert-row");
+      row.append(
+        element("span", e.ts, "alert-time"),
+        element("span", alertTitle(e), "alert-title"),
+        element("span", e.detail, "alert-detail"),
+      );
+      return row;
+    }));
+  }
+
+  function showToast(event) {
+    const toast = element("div", undefined, "toast");
+    toast.append(
+      element("div", `🚨 ${alertTitle(event)} · ${event.ts}`, "alert-title"),
+      element("div", event.detail, "alert-detail"),
+    );
+    const toasts = byId("toasts");
+    toasts.append(toast);
+    while (toasts.children.length > MAX_TOASTS) toasts.firstChild.remove();
+    setTimeout(() => toast.remove(), TOAST_MS);
+  }
+
+  function flashAlertPanel() {
+    const panel = byId("alerts-panel");
+    panel.classList.remove("flash");
+    void panel.offsetWidth; // restarts the animation if it is still running
+    panel.classList.add("flash");
+  }
+
+  function addAlert(event) {
+    alertCount += 1;
+    recentAlerts = [event, ...recentAlerts].slice(0, PANEL_ALERTS);
+    showAlertPanel();
+    if (firstLoad) return;
+    showToast(event);
+    flashAlertPanel();
+    if (event.store_id !== null) highlighted.set(event.store_id, Date.now() + HIGHLIGHT_MS);
+  }
+
+  function clearAlerts() {
+    alertCount = 0;
+    recentAlerts = [];
+    highlighted.clear();
+    byId("toasts").replaceChildren();
+    showAlertPanel();
+  }
+
+  function clearFeed() {
+    byId("events-list").replaceChildren();
+    byId("ai-alert-card").style.display = "none";
+    clearAlerts();
+  }
+
+  const eventKey = (e) => `${e.id}|${e.ts}|${e.kind}|${e.detail}`;
+
+  // Each poll asks for the last event seen again. If it is no longer there, the
+  // log was cleared (reset or restart): forget everything and read it afresh.
+  function takeEvents(events) {
+    if (lastEventId > 0 && !events.some((e) => eventKey(e) === lastEventKey)) {
+      clearFeed();
+      lastEventId = 0;
+      return;
+    }
+    showEvents(events);
+    firstLoad = false;
+  }
+
   // Adds new events on top of the feed (newest first).
   function showEvents(events) {
     const list = byId("events-list");
     for (const e of events) {
       if (e.id <= lastEventId) continue;
       lastEventId = e.id;
+      lastEventKey = eventKey(e);
 
       // A reset clears the server's log, so the feed starts again from it.
-      if (e.kind === "admin" && e.reason === "reset") {
-        list.replaceChildren();
-        byId("ai-alert-card").style.display = "none";
-      }
+      if (e.kind === "admin" && e.reason === "reset") clearFeed();
 
       const row = element("div", undefined, "event-row " + (KIND_CLASS[e.kind] || ""));
       const top = element("div", undefined, "ev-top");
@@ -571,6 +750,7 @@
       list.prepend(row);
 
       if (e.kind === "scope_violation") showAiAlert(e);
+      if (e.kind === "alert") addAlert(e);
     }
     while (list.children.length > MAX_EVENT_ROWS) list.lastChild.remove();
   }
@@ -580,10 +760,10 @@
     try {
       const [state, events] = await Promise.all([
         request("GET", "/api/state"),
-        request("GET", "/api/events?since=" + lastEventId),
+        request("GET", "/api/events?since=" + Math.max(lastEventId - 1, 0)),
       ]);
+      takeEvents(events); // first, so that store highlights appear at once
       showState(state);
-      showEvents(events);
       byId("conn-status").textContent = "live";
     } catch (error) {
       console.error(error);

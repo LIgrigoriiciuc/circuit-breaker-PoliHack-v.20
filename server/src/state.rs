@@ -7,10 +7,12 @@ use plant::{Plant, DEFAULT_OUTSIDE_TEMP_C, STORE_COUNT};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
+use crate::alerts::{self, Alerts};
 use crate::approvals::Approval;
 use crate::config;
 use crate::coordinator::{self, LEASE_TICKS};
 use crate::field::{Change, Write};
+use crate::gate;
 use crate::honeypot::Honeypot;
 use crate::normal::NormalOps;
 
@@ -168,6 +170,8 @@ pub enum EventKind {
     ScopeViolation,
     HoneypotChange,
     TokenRevoked,
+    /// Something the owner should know about (see alerts.rs).
+    Alert,
     Admin,
 }
 
@@ -215,6 +219,7 @@ pub struct AppState {
     /// Background generator of legitimate work, and its counters.
     pub normal: NormalOps,
     pub honeypot: Honeypot,
+    pub alerts: Alerts,
     /// Simulation ticks since start or reset.
     pub tick: u64,
     /// Warm degree-ticks of each of the last `DAY_TICKS` ticks.
@@ -256,6 +261,7 @@ impl AppState {
             revoked_actors: HashSet::new(),
             normal: NormalOps::default(),
             honeypot: Honeypot::default(),
+            alerts: Alerts::default(),
             tick: 0,
             recent_damage: VecDeque::with_capacity(DAY_TICKS + 1),
             field: None,
@@ -306,8 +312,10 @@ impl AppState {
             actor_type,
             store_id,
             reason: reason.to_string(),
-            detail,
+            detail: detail.clone(),
         });
+        // May log an `alert` right after this event.
+        alerts::on_event(self, kind, actor, store_id, reason, &detail);
         id
     }
 
@@ -319,13 +327,19 @@ impl AppState {
 
     /// Owner switch for the "without defense" demo.
     pub fn set_defense(&mut self, enabled: bool) -> u64 {
+        let was = self.defense_enabled;
         self.defense_enabled = enabled;
         let (reason, detail) = if enabled {
             ("defense_enabled", "defense switched on")
         } else {
             ("defense_disabled", "defense switched off")
         };
-        self.log_admin(reason, detail)
+        let id = self.log_admin(reason, detail);
+        // Asking for "off" is always worth an alert, even if it was off already.
+        if was != enabled || !enabled {
+            alerts::settings_changed(self, None, "defense", on_off(was), on_off(enabled));
+        }
+        id
     }
 
     /// Simulated network partition between the coordinator and every gate.
@@ -352,13 +366,18 @@ impl AppState {
 
     /// Owner switch for the background generator of legitimate work.
     pub fn set_normal(&mut self, enabled: bool) -> u64 {
+        let was = self.normal.enabled;
         self.normal.set_enabled(enabled);
         let (reason, detail) = if enabled {
             ("normal_ops_enabled", "normal operations switched on")
         } else {
             ("normal_ops_disabled", "normal operations switched off")
         };
-        self.log_admin(reason, detail)
+        let id = self.log_admin(reason, detail);
+        if was != enabled {
+            alerts::settings_changed(self, None, "normal_ops", on_off(was), on_off(enabled));
+        }
+        id
     }
 
     /// Back to a fresh, healthy fleet with the defense on and an empty log.
@@ -366,6 +385,7 @@ impl AppState {
         let next_event_id = self.next_event_id;
         let next_approval_id = self.next_approval_id;
         let field = self.field.take();
+        let outbox = self.alerts.take_outbox();
         let links: Vec<(bool, bool)> = self
             .stores
             .iter()
@@ -376,6 +396,7 @@ impl AppState {
         self.next_approval_id = next_approval_id;
         // A reset doesn't change which controllers can be reached.
         self.field = field;
+        self.alerts.restore_outbox(outbox);
         for (store, (available, reported_lost)) in self.stores.iter_mut().zip(links) {
             store.available = available;
             store.reported_lost = reported_lost;
@@ -489,7 +510,13 @@ impl AppState {
         }
         self.honeypot.forget_signals();
         let count = unlocked.len();
-        self.log_admin("unlock", &format!("owner unlocked {count} store(s)"))
+        let id = self.log_admin("unlock", &format!("owner unlocked {count} store(s)"));
+        if count > 0 {
+            let stores: Vec<String> = unlocked.iter().map(u32::to_string).collect();
+            let single = gate::single(&unlocked);
+            alerts::settings_changed(self, single, "safe_mode_stores", stores.join(", "), "none");
+        }
+        id
     }
 
     fn log_admin(&mut self, reason: &str, detail: &str) -> u64 {
@@ -505,6 +532,14 @@ impl AppState {
             reason,
             detail.to_string(),
         )
+    }
+}
+
+fn on_off(enabled: bool) -> &'static str {
+    if enabled {
+        "on"
+    } else {
+        "off"
     }
 }
 
@@ -612,13 +647,14 @@ mod tests {
 
         let reset_id = state.reset();
 
-        assert_eq!(reset_id, 2);
+        // Event 2 is the alert about the defense.
+        assert_eq!(reset_id, 3);
         assert!(state.defense_enabled);
         assert!(!state.stores[0].defrost);
         assert_eq!(state.budget.kw_at_risk, 0.0);
-        // A client that last saw event 1 gets the reset, and nothing stale.
-        let newer: Vec<u64> = state.events_since(1).iter().map(|e| e.id).collect();
-        assert_eq!(newer, [2]);
+        // A client that last saw event 2 gets the reset, and nothing stale.
+        let newer: Vec<u64> = state.events_since(2).iter().map(|e| e.id).collect();
+        assert_eq!(newer, [3]);
         assert_eq!(state.events.len(), 1);
     }
 

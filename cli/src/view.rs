@@ -156,7 +156,13 @@ pub fn print_events(events: &[Event]) {
     }
 }
 
+/// White on red: an alert has to stand out from ordinary refusals.
+fn alert_style() -> Style {
+    color(AnsiColor::BrightWhite).bg_color(Some(AnsiColor::Red.into()))
+}
+
 /// One event on one line, with the detail cut to `max_detail` characters.
+/// Alerts are highlighted from end to end.
 pub fn event_line(e: &Event, max_detail: usize) -> String {
     let kind = paint(kind_style(&e.kind), &format!("{:<20}", clean(&e.kind)));
     let store = e
@@ -167,13 +173,20 @@ pub fn event_line(e: &Event, max_detail: usize) -> String {
         detail.truncate(end);
         detail.push('…');
     }
-    format!(
-        "{:>5}  {}  {kind} {:<15} store {store:>2}  {}: {detail}",
-        e.id,
-        clean(&e.ts),
-        clean(&e.actor),
-        clean(&e.reason),
-    )
+    let line = |kind: &str| {
+        format!(
+            "{:>5}  {}  {kind} {:<15} store {store:>2}  {}: {detail}",
+            e.id,
+            clean(&e.ts),
+            clean(&e.actor),
+            clean(&e.reason),
+        )
+    };
+    if e.kind == "alert" {
+        paint(alert_style(), &line(&format!("{:<20}", "ALERT")))
+    } else {
+        line(&kind)
+    }
 }
 
 /// Shown while the coordinator is unreachable: which gates can still act.
@@ -263,6 +276,17 @@ mod tests {
         assert!(!line.contains("\x1b[2J"));
         assert!(!line.contains("\x1b]"));
         assert!(!line.contains(['\r', '\n', '\x07']));
+    }
+
+    #[test]
+    fn alerts_are_highlighted_from_end_to_end() {
+        let mut alert = event("possible attack");
+        alert.kind = "alert".into();
+        let line = event_line(&alert, usize::MAX);
+        let highlight = alert_style().to_string();
+        assert!(line.starts_with(&highlight));
+        assert!(line.contains("ALERT"));
+        assert!(!event_line(&event("x"), usize::MAX).starts_with(&highlight));
     }
 
     #[test]

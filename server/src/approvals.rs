@@ -7,6 +7,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::alerts;
 use crate::coordinator;
 use crate::gate::{self, Command, CommandResponse, Decision};
 use crate::state::{ActorType, AppState, EventKind, Status, Window};
@@ -150,6 +151,7 @@ fn answer(
         reason,
         detail,
     );
+    alerts::check_budget(state);
     CommandResponse {
         decision,
         reason: reason.to_string(),

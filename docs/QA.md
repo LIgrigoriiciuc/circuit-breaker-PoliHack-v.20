@@ -7,17 +7,20 @@ Short answers, limited to what the code does today. Measurements and their metho
 **What is new here? Isn't this just rate limiting?**
 It limits physical capacity at risk, not requests. A command costs the store's cooling kW (more on a hot day), and the cost is returned only when sensor and compressor data show recovery, not after a timer.
 
-**Why not just fix the passwords?**
-Do that too. Circuit Breaker is for when a credential is stolen anyway, or the one using it is a tricked agent or a careless contractor.
+**Why not just use stronger passwords or 2FA?**
+We'd want both, and a real deployment should have them. But they only answer WHO gets in. They don't help when the person who gets in is legitimate: a contractor's laptop that is already logged in and gets taken over, a tired technician who makes a mistake, or an AI agent with a valid session that gets tricked by a poisoned ticket. In October the attackers used weak and default passwords, but the next attack can use a real session. We're the layer after login: anyone short of the owner can only put a limited amount of cooling at risk, unless the owner approves more.
 
 **Would it have stopped the 2026 supermarket attacks?**
-We can't claim that. It helps only where the controllers can be reached solely through the gate; a controller exposed directly to the internet bypasses it. Behind the gate, in our simulation, a stolen contractor token gets 6 stores instead of 20.
+We can't protect a controller that stays directly on the internet. In stores with our box, the October method (scanning the internet for controllers and logging in with default passwords) doesn't work, because the controller is only reachable through the gate. And even a stolen gate login can only put a limited amount of cooling at risk, not hundreds of stores. Behind the gate, in our simulation, a stolen contractor token gets 6 stores instead of 20.
 
 **Six stores can still spoil. Is that good enough?**
 It is damage limitation. An attacker under the budget is slowed, not stopped. The owner chooses the limit: lower means less damage and more waiting for honest work.
 
 **Why 100 kW and 6000 degree-ticks?**
 Demo values tuned on the simulation: 100 kW is about 22% of the 450 kW fleet, and 6000 is about five full defrosts at 30 °C. The owner can change them (`cb config set`, or `PUT /api/config`); every change is logged.
+
+**How does the gate talk to the controller?**
+Through a cable. The controller's existing network port (Ethernet, Modbus TCP; older models RS-485 serial, Modbus RTU) is plugged into the gate instead of the router. The gate reads the controller's registers every 0.5 s (temperature, compressor, defrost, setpoint) and is the only thing that writes to them, after its checks. Setup once at install: controller address per fridge, controller model (each vendor uses different register numbers, so we'd ship a profile per model; the demo has one), optionally a current clamp on the compressor for an independent power reading, and the owner's limits. Today only Modbus TCP with one register map is implemented.
 
 ## Budgets
 
@@ -95,6 +98,14 @@ Yes: two sensitive changes on the fake controller within 60 s put every store in
 **Why would an attacker find the fake page?**
 In a real network it would sit where scanning finds it. In the demo we visit it with `cb honeypot`.
 
+## Alerts
+
+**How is the owner alerted?**
+The server raises one `alert` event per incident: more than 80% of the kW budget in use, three blocked risky commands by the same caller within 30 s, use of the fake controller, a physically inconsistent reading, a disabled token, or a setting changed with the owner's token (limits, defense, normal operations, unlock). `cb alerts` lists them and `cb watch` highlights them in red. If a Telegram bot token and chat id are set when the server starts, each alert is also sent as a Telegram message; this never delays the gate, and a failed message is only noted on the server console, not retried. There is no email, SMS or phone call, and an alert does not need to be acknowledged.
+
+**What if the owner's login is stolen?**
+It is still all-powerful: it can switch the defense off or raise the limits, and the alert does not stop that. But each such change raises an alert with the old and new value, and switching the defense off always does, so with Telegram configured the real owner hears of it at once. A reset also clears the log and its alerts without raising one; messages already sent to Telegram stay there.
+
 ## Approvals
 
 **Doesn't an approval just reopen the hole?**
@@ -109,13 +120,13 @@ Identical requests are merged, and each actor can have at most 10 waiting.
 ## Engineering
 
 **How is the owner protected?**
-Owner actions need the owner token, and that token is a fixed demo value. There is no TLS, real 2FA or rate limiting. This is not production security.
+Owner actions need the owner token. Logins are fixed demo tokens (one per actor). A real deployment would use per-person logins with MFA; that is out of scope for the demo. There is also no TLS or rate limiting. This is not production security.
 
 **What survives a restart?**
 Nothing: state and the event log are in memory.
 
 **How was it tested?**
-127 automated tests (`cargo test`), live runs of the CLI scenarios, and seeded simulations for the figures in the README. The measurement harness was temporary and is not in the repository.
+156 automated tests (`cargo test`), live runs of the CLI scenarios, and seeded simulations for the figures in the README. The measurement harness was temporary and is not in the repository.
 
 **What would you do next?**
 Signed budget receipts, mTLS, signed gate updates, the Rust gate on real hardware, automatic discovery of sensitive fields, and a degree-hour spoilage model.

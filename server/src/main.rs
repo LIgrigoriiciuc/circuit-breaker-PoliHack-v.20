@@ -1,3 +1,4 @@
+mod alerts;
 mod api;
 mod approvals;
 mod config;
@@ -8,6 +9,7 @@ mod honeypot;
 mod normal;
 mod sim;
 mod state;
+mod telegram;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,6 +46,15 @@ enum Mode {
 async fn main() -> std::io::Result<()> {
     let args = Args::parse();
     let state: SharedState = Arc::new(Mutex::new(AppState::new()));
+
+    if let Some(config) = telegram::config(|name| std::env::var(name).ok()) {
+        state
+            .lock()
+            .unwrap()
+            .alerts
+            .connect(telegram::start(config));
+        println!("Alerts are also sent to Telegram");
+    }
 
     match (args.mode, args.controllers) {
         (Mode::Networked, Some(address)) => {

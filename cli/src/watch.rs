@@ -11,6 +11,9 @@ const REFRESH: Duration = Duration::from_secs(1);
 const GRID_COLUMNS: usize = 4;
 const EVENT_COUNT: usize = 5;
 const MAX_DETAIL_CHARS: usize = 70;
+/// The latest alerts stay on screen after they scroll out of the events.
+const ALERT_COUNT: usize = 3;
+const MAX_ALERT_CHARS: usize = 120;
 /// ANSI: move to the top left, then clear to the end of the screen.
 const REDRAW: &str = "\x1b[H\x1b[J";
 const CLEAR_ALL: &str = "\x1b[2J";
@@ -47,6 +50,14 @@ fn frame(client: &Client) -> Result<String> {
     }
     lines.push(view::budget_lines(&state));
     lines.push(String::new());
+    let alerts: Vec<_> = events.iter().filter(|e| e.kind == "alert").collect();
+    if !alerts.is_empty() {
+        lines.push(format!("Alerts ({} in total, `cb alerts`):", alerts.len()));
+        for alert in &alerts[alerts.len().saturating_sub(ALERT_COUNT)..] {
+            lines.push(view::event_line(alert, MAX_ALERT_CHARS));
+        }
+        lines.push(String::new());
+    }
     lines.push(format!("Last {EVENT_COUNT} events:"));
     let skip = events.len().saturating_sub(EVENT_COUNT);
     if events.is_empty() {
