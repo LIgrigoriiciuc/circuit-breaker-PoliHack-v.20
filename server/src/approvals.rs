@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::alerts;
 use crate::coordinator;
 use crate::gate::{self, Command, CommandResponse, Decision};
-use crate::state::{ActorType, AppState, EventKind, Status, Window};
+use crate::state::{ActorType, AppState, EventKind, Window};
 
 /// How long an approved maintenance window lasts: 3 minutes.
 pub const WINDOW_TICKS: u64 = 360;
@@ -203,7 +203,7 @@ fn carry_out(state: &mut AppState, approval: &Approval) -> Result<(&'static str,
     }
 }
 
-/// One store: the owner's yes doesn't make room. Safe mode and both budgets
+/// One store: the owner's yes doesn't make room. Both budgets
 /// are checked as they stand now.
 fn apply_one(
     state: &mut AppState,
@@ -211,12 +211,6 @@ fn apply_one(
     approval: &Approval,
 ) -> Result<(&'static str, String), Refusal> {
     let store = &state.stores[index];
-    if store.status == Status::SafeMode {
-        return Err((
-            "store_in_safe_mode",
-            format!("store {} is in safe mode", store.id),
-        ));
-    }
     if let Some(window) = &store.window {
         return Err((
             gate::IN_MAINTENANCE,
@@ -248,17 +242,8 @@ fn open_window(
     indices: &[usize],
     approval: &Approval,
 ) -> Result<(&'static str, String), Refusal> {
-    let (locked, open): (Vec<usize>, Vec<usize>) = indices
-        .iter()
-        .partition(|&&i| state.stores[i].status == Status::SafeMode);
-    if open.is_empty() {
-        return Err((
-            "store_in_safe_mode",
-            "every store in the request is in safe mode".to_string(),
-        ));
-    }
     let expires_tick = state.tick + WINDOW_TICKS;
-    for &index in &open {
+    for &index in indices {
         // Set first, so the capacity is never counted against the normal limit.
         state.stores[index].window = Some(Window {
             actor: approval.actor.clone(),
@@ -267,15 +252,11 @@ fn open_window(
         coordinator::mark_at_risk(state, index);
         apply(state, index, approval);
     }
-    let mut note = format!(
+    let note = format!(
         "; maintenance window of {} s, {:.1} kW of extra budget",
         WINDOW_TICKS / 2,
         coordinator::approved_kw(state)
     );
-    if !locked.is_empty() {
-        let ids: Vec<u32> = locked.iter().map(|&i| state.stores[i].id).collect();
-        note.push_str(&format!("; skipped {} (safe mode)", gate::store_list(&ids)));
-    }
     Ok(("maintenance_window", note))
 }
 
@@ -448,20 +429,9 @@ mod tests {
     }
 
     #[test]
-    fn a_window_skips_stores_in_safe_mode() {
-        let (mut state, id) = requested();
-        state.enter_safe_mode(|s| s.id == 2);
-        resolve(&mut state, id, true).unwrap();
-        assert_eq!(defrosting(&state), 4);
-        assert!(state.stores[1].window.is_none());
-    }
-
-    #[test]
-    fn safe_mode_and_revocation_end_a_window() {
+    fn revocation_ends_a_window() {
         let (mut state, id) = requested();
         resolve(&mut state, id, true).unwrap();
-        state.enter_safe_mode(|s| s.id == 4);
-        assert!(state.stores[3].window.is_none());
         state.revoke_token("contractor_ion", ActorType::Human, "test");
         assert_eq!(coordinator::approved_kw(&state), 0.0);
     }

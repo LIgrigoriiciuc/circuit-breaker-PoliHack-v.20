@@ -3,7 +3,6 @@
 //! that decide when capacity is released.
 
 use crate::alerts;
-use crate::honeypot::{self, Signal};
 use crate::state::{AppState, EventKind, Recovery, Status, Store, SAFE_MAX_C};
 
 /// Extra cost per degree outside above 20 °C (1.5x at 30 °C).
@@ -70,9 +69,7 @@ pub fn mark_at_risk(state: &mut AppState, store_index: usize) {
     // A new risky change restarts the proof of recovery.
     store.recovery.safe_ticks = 0;
     store.recovery.compressor_ran = false;
-    if store.status != Status::SafeMode {
-        store.status = Status::AtRisk;
-    }
+    store.status = Status::AtRisk;
     state.budget.kw_at_risk += cost;
     if state.coordinator_online {
         refresh_leases(state);
@@ -160,25 +157,17 @@ pub fn observe(state: &mut AppState) {
         }
         let finding = check_reading(store, state.outside_temp_c);
         if store.sensor_distrusted {
-            continue; // nothing is released until the owner unlocks
+            continue; // nothing is released until the next reset
         }
         match finding {
             Some(what) if state.defense_enabled => {
-                store.status = Status::SafeMode;
+                store.status = Status::AtRisk;
                 store.sensor_distrusted = true;
                 store.window = None;
                 store.recovery = Recovery::default();
                 inconsistent.push((store.id, what));
             }
-            _ => {
-                // Safe mode for another reason (honeypot) still lets a real
-                // recovery release capacity, but stays until unlocked.
-                let locked = store.status == Status::SafeMode;
-                released |= track_recovery(store);
-                if locked {
-                    store.status = Status::SafeMode;
-                }
-            }
+            _ => released |= track_recovery(store),
         }
     }
 
@@ -199,15 +188,6 @@ pub fn observe(state: &mut AppState) {
             "physically_inconsistent_reading",
             format!("physically inconsistent reading: {what}; budget not released"),
         );
-        state.log_event(
-            EventKind::SafeMode,
-            "system",
-            None,
-            Some(store_id),
-            "physically_inconsistent_reading",
-            "remote changes to sensitive fields blocked; equipment keeps running".to_string(),
-        );
-        honeypot::record_signal(state, Signal::InconsistentReading);
     }
     alerts::check_budget(state);
 }
@@ -387,15 +367,14 @@ mod tests {
     fn spoofed_cold_reading_does_not_release_budget() {
         let mut state = AppState::new();
         spoof_during_defrost(&mut state);
-        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert!(state.stores[0].sensor_distrusted);
 
         // Long enough for the defrost to end and the store to cool for real.
         run(&mut state, 400);
-        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert!(state.stores[0].sensor_distrusted);
         assert!((state.budget.kw_at_risk - 7.5).abs() < 1e-9);
         assert_eq!(count(&state, EventKind::InconsistentReading), 1);
-        assert_eq!(count(&state, EventKind::SafeMode), 1);
-        // Safe mode never turns equipment off.
+        // Distrusting a sensor never turns equipment off.
         assert!(!state.stores[0].defrost);
         assert!(state.stores[0].temp_c <= SAFE_MAX_C);
     }
@@ -408,12 +387,12 @@ mod tests {
             state.stores[0].sensor_temp_c = -10.0 - 0.1 * f64::from(step);
             observe(&mut state);
         }
-        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert!(state.stores[0].sensor_distrusted);
     }
 
     fn assert_caught_and_held(state: &mut AppState) {
         run(state, 400);
-        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert!(state.stores[0].sensor_distrusted);
         assert!(state.budget.kw_at_risk > 0.0);
         assert_eq!(count(state, EventKind::InconsistentReading), 1);
     }
@@ -429,7 +408,7 @@ mod tests {
 
         state.spoof_sensor(1, -18.0);
         run(&mut state, 1);
-        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert!(state.stores[0].sensor_distrusted);
         assert_caught_and_held(&mut state);
     }
 
@@ -442,7 +421,7 @@ mod tests {
                 state.stores[0].sensor_temp_c = -10.0 - fall * f64::from(step);
                 observe(&mut state);
             }
-            assert_eq!(state.stores[0].status == Status::SafeMode, caught, "{fall}");
+            assert_eq!(state.stores[0].sensor_distrusted, caught, "{fall}");
         }
     }
 
@@ -469,7 +448,7 @@ mod tests {
         defrost(&mut state, 0);
         state.spoof_sensor(1, reading);
         run(&mut state, DEFROST_WINDOW_TICKS);
-        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert!(state.stores[0].sensor_distrusted);
         assert_caught_and_held(&mut state);
     }
 
@@ -484,7 +463,7 @@ mod tests {
             state.stores[0].defrost = false;
             run(&mut state, 2);
         }
-        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert!(state.stores[0].sensor_distrusted);
     }
 
     #[test]
@@ -550,23 +529,11 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_store_must_prove_recovery_again() {
-        let mut state = AppState::new();
-        spoof_during_defrost(&mut state);
-        state.unlock();
-        assert_eq!(state.stores[0].status, Status::AtRisk);
-        assert!(state.budget.kw_at_risk > 0.0);
-        run(&mut state, 400);
-        assert_eq!(state.stores[0].status, Status::Ok);
-        assert_eq!(state.budget.kw_at_risk, 0.0);
-    }
-
-    #[test]
     fn with_the_defense_off_the_fake_reading_is_not_questioned() {
         let mut state = AppState::new();
         state.defense_enabled = false;
         spoof_during_defrost(&mut state);
-        assert_ne!(state.stores[0].status, Status::SafeMode);
+        assert!(!state.stores[0].sensor_distrusted);
         assert_eq!(count(&state, EventKind::InconsistentReading), 0);
     }
 

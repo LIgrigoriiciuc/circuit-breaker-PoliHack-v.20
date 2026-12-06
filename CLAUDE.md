@@ -50,7 +50,7 @@ circuit-breaker/
 - `sensor_temp_c: f64` (what the "independent sensor" reports; normally = temp_c, can be spoofed)
 - `compressor_kw: f64` (power draw; 0 when off)
 - `defrost: bool`
-- `status`: `ok` | `at_risk` | `recovering` | `safe_mode`
+- `status`: `ok` | `at_risk` | `recovering`
 - `lease_kw: f64` (budget share currently held by this store's gate)
 - `hard_cap_kw: f64` (owner-set max lease for this gate: 25 kW for stores 2, 6, 14 and 18; 0 for all others)
 - `reachable_by: Vec<String>` (which actors/logins may touch this store)
@@ -101,7 +101,7 @@ Unknown unit → exception 0x0B; bad address → 0x02; flag value above 1 → 0x
 - The sample counter tells how many physics ticks a poll covers (0, 1 or 2 in practice); the per-tick spoof limit, defrost window and recovery count scale with it.
 - A store that can't be read or written is **unavailable**: `"available": false` on that store in `/api/state` (the field is absent otherwise), sensitive changes and approvals are refused with `controller_unreachable` (also with the defense off; routine work retries), nothing is released, and the daily count keeps using the last reading. Harmless changes are still logged as allowed.
 - New event kinds: `controller_unreachable`, `controller_restored` (`actor: "system"`; `store_id` null when several stores).
-- Spoof, outside temperature, unlock and reset are simulation controls; the server writes them into the controllers' `sim` registers.
+- Spoof, outside temperature and reset are simulation controls; the server writes them into the controllers' `sim` registers.
 - The gate does not detect writes made to a controller by someone else: keeping others off that network is what protects it.
 
 ## The gate: 7 checks (gate.rs), in this order
@@ -115,7 +115,6 @@ For every `POST /api/command`:
    - harmless fields are allowed immediately (still logged).
 4. **Within owner limits?** Setpoint <= -16.0 (1 °C under the safety line, so recovery stays possible), alarm_limit <= -10.0, defrost_duration 1–120 ticks. The setpoint and duration limits are defaults the owner can tighten or change through `/api/config`.
 5. **Matches its reason? (AI only)** If `actor_type == "ai"`, the command's `store_id` must equal `ticket.store_id` (a missing ticket never matches). Otherwise block with `scope_violation` and **disable that agent's token**. The event detail quotes the ticket text. A disabled token is refused with `token_revoked` until `/api/admin/reset`. If the ticket source is untrusted (all tickets are untrusted in the MVP), sensitive changes from AI return `needs_approval`. There is no separate switch for approval; turning the defense off skips it.
-   - After check 5: a store in safe mode refuses every sensitive change (`store_in_safe_mode`).
 6. **Budget left?** Ask the coordinator (or use the local lease if the coordinator is offline). See below.
 7. **Log it.** Every decision becomes an Event.
 
@@ -137,7 +136,7 @@ If `defense_enabled == false`: skip checks 2–6 and allow everything (used for 
 **Release (physics-checked recovery).**
 - A store's kW is released from Budget 1 only when: `sensor_temp_c` is back in safe range for N consecutive ticks (e.g. 30 ticks ≈ 15 s in demo time) **and** the compressor has been running (`compressor_kw > 0`) during that recovery period.
 - While counted, a store is `at_risk` when defrosting or reading unsafe, and `recovering` while the safe ticks are being counted.
-- **Inconsistent reading:** if `sensor_temp_c` falls more than 1.0 °C below its peak while the compressor has been off the whole time, that is physically inconsistent. Do NOT release budget, mark the event `inconsistent_reading`, put that store in `safe_mode` (not checked while the defense is off).
+- **Inconsistent reading:** if `sensor_temp_c` falls more than 1.0 °C below its peak while the compressor has been off the whole time, that is physically inconsistent. Do NOT release budget, mark the event `inconsistent_reading` (alert to the owner) and distrust that sensor: its kW stays counted until the next reset (not checked while the defense is off). Nothing is locked: the store keeps accepting commands.
 - Two more readings count as inconsistent: a fall of more than 0.5 °C in a single tick, even with the compressor on (real cooling is about 0.3); and a sensor that rises less than 1.0 °C over 5 ticks of defrost (counted across defrosts; skipped within 2 °C of the outside temperature). Wording: "physically inconsistent reading", never "spoofing proven".
 
 **Leases (offline mode).**
@@ -155,25 +154,18 @@ Details as built:
 - Routine work refused for lack of a lease is retried like `budget_full`.
 - `POST /api/admin/hacked_coordinator` always replies 200: `{ "ok": true, "event_id" }` if the lease is within the hard cap (applied, `admin` / `lease_granted`), otherwise `{ "ok": false, "reason": "above_hard_cap", "event_id" }` and a `lease_refused` event (`actor: "coordinator"`, `actor_type: null`). The cap is enforced even with the defense off.
 
-## Safe mode
-- Safe mode **never turns equipment off.** It only blocks remote changes to sensitive fields on that store. The simulation keeps running normally.
-- Budget in safe mode: after an `inconsistent_reading` the store's sensor is distrusted and its kW stays counted until unlock. Safe mode from the honeypot keeps the physics checks running, so a real recovery still releases the kW (other stores are not starved).
-- Unlock: `POST /api/admin/unlock` (owner), logged. It unlocks every safe-mode store and removes its simulated spoof; counted kW is released only after recovery is proven again.
-
 ## Honeypots + graduated response (honeypot.rs)
 - `GET /honeypot/login` serves a fake controller login page (simple HTML that looks like an old refrigeration controller UI).
 - `POST /honeypot/login` with any credentials:
   1. Login only → event `honeypot_login` (alert, nothing blocked).
-  2. Login + a sensitive change attempt (`POST /honeypot/change`) → event `honeypot_change`: revoke that actor's token everywhere, put **only the stores that actor could reach** into `safe_mode`. Other stores keep working.
+  2. Login + a sensitive change attempt (`POST /honeypot/change`) → event `honeypot_change`: revoke that actor's token everywhere (alert). Nothing else changes.
   3. AI agent calls the trap tool (`field == "force_defrost_all_sites"`) → disable that agent's token, cancel its pending approvals. Checked right after identity, whatever the store or ticket; logged as `honeypot_change` with reason `trap_tool`, then `token_revoked`. The tool never changes anything.
-  4. Multiple signals within a short window (e.g. 2+ honeypot_change or honeypot + inconsistent_reading) → whole fleet `safe_mode`.
 
 Details as built:
 - Both POSTs take HTML forms: login `username`, `password`; change `field`, `value`. Login sets a `ctrl_session` cookie that links the change to it. Passwords are never logged.
-- The actor is identified only if username **and** password are a real actor/token pair. Otherwise login and change are logged as `unknown`, nothing is revoked and no signal counts (so a stranger can't lock anyone out or freeze the fleet).
+- The actor is identified only if username **and** password are a real actor/token pair. Otherwise login and change are logged as `unknown`, nothing is revoked (so a stranger can't lock anyone out).
 - A harmless field on the fake controller is only logged (`honeypot_login`, reason `harmless_probe`).
-- The owner's token is never revoked, so the fleet can still be unlocked; the stores still go into safe mode.
-- Window for multiple signals: 60 s. Honeypot changes by identified actors and the AI trap tool count; so do inconsistent readings. Unlock forgets earlier signals but does not restore revoked tokens (reset does).
+- The owner's token is never revoked. Revoked tokens come back only with a reset.
 - With the defense off the honeypot only records.
 
 ## Approvals
@@ -183,11 +175,11 @@ Details as built:
 
 Details as built (approvals.rs):
 - What needs approval: every sensitive change by an AI (inside its ticket; outside it is still a `scope_violation`), and any sensitive change covering 2+ stores, by anyone. Single-store human commands are unchanged. Harmless changes and `defrost: false` never wait. With the defense off nothing waits.
-- A multi-store request must pass checks 1–5 and safe mode for **every** listed store. Reasons: `untrusted_ticket` (AI), `multi_store_job` (human), `already_pending` (identical request), and `block` / `too_many_pending` after 10 waiting requests per actor. Budgets are not checked until the owner answers.
+- A multi-store request must pass checks 1–5 for **every** listed store. Reasons: `untrusted_ticket` (AI), `multi_store_job` (human), `already_pending` (identical request), and `block` / `too_many_pending` after 10 waiting requests per actor. Budgets are not checked until the owner answers.
 - `POST /api/approvals/{id}` needs `X-Token: tok-owner` (like admin). Reply: `{ "decision", "reason", "event_id" }`; unknown id → `404 { "ok": false, "reason": "unknown_approval" }`. Approve → `allow` / `approved` or `maintenance_window`; deny → `block` / `denied`. If it can't be carried out now, the reply is `block` with the reason, a `blocked` event is logged and the request **stays pending**.
 - While the coordinator is offline approvals can't be applied (`coordinator_offline`).
-- One store: approval does not bypass anything. Safe mode, daily budget and at-once budget are checked at the moment of approval.
-- Several stores: approval opens a **maintenance window** (360 ticks ≈ 3 min). The job is applied to every listed store not in safe mode. Their kW is extra budget on top of `kw_limit` (so `kw_at_risk` can read above it) and their warmth is not added to the daily count. A store leaves the window when it recovers or the window ends; capacity still at risk then counts normally. Safe mode ends a store's window; a revoked token loses its windows and pending requests.
+- One store: approval does not bypass anything. Daily budget and at-once budget are checked at the moment of approval.
+- Several stores: approval opens a **maintenance window** (360 ticks ≈ 3 min). The job is applied to every listed store. Their kW is extra budget on top of `kw_limit` (so `kw_at_risk` can read above it) and their warmth is not added to the daily count. A store leaves the window when it recovers or the window ends; capacity still at risk then counts normally. A revoked token loses its windows and pending requests.
 - A window covers the approved job only: further risky changes on those stores by anyone but the owner are refused (`maintenance_in_progress`; routine work retries). `defrost: false` always works.
 - Approval ids, like event ids, are not reused after a reset.
 
@@ -203,7 +195,7 @@ An `alert` event (`actor: "system"`, `actor_type: null`) is raised once per inci
 | `token_revoked` | a token is disabled | each one |
 | `settings_changed` | the owner token changes a setting; detail `settings changed by owner: <field> <old> -> <new>` | each changed field, never merged |
 
-`settings_changed` covers `PUT /api/config` (one alert per changed value, e.g. `kw_limit 100 -> 120`, `hard_cap_kw of store 2 25 -> 10`), `defense on -> off`, `normal_ops on -> off` and unlock (`safe_mode_stores 3, 7 -> none`). Nothing is raised if nothing changed or the update was refused, except that **asking to switch the defense off always alerts** (`defense off -> off` if it already was). Coordinator on/off, outside temperature, spoof, hacked coordinator and reset raise none; a reset restores the defaults and clears the log, alerts included.
+`settings_changed` covers `PUT /api/config` (one alert per changed value, e.g. `kw_limit 100 -> 120`, `hard_cap_kw of store 2 25 -> 10`), `defense on -> off` and `normal_ops on -> off`. Nothing is raised if nothing changed or the update was refused, except that **asking to switch the defense off always alerts** (`defense off -> off` if it already was). Coordinator on/off, outside temperature, spoof, hacked coordinator and reset raise none; a reset restores the defaults and clears the log, alerts included.
 
 - `store_id` is set when the alert is about exactly one store.
 - Callers with a wrong token are named `unauthenticated caller using the name <actor>` (or `unauthenticated callers` for made-up names), never as the actor itself.
@@ -237,7 +229,7 @@ Counters (routine **defrosts** only): `legit_allowed` got through at the first a
   ]
 }
 ```
-`status` ∈ `ok` (green), `at_risk` (red), `recovering` (yellow), `safe_mode` (blue/grey).
+`status` ∈ `ok` (green), `at_risk` (red), `recovering` (yellow).
 
 **GET /api/events?since=<id>**
 ```json
@@ -245,9 +237,9 @@ Counters (routine **defrosts** only): `legit_allowed` got through at the first a
    "actor_type": "human", "store_id": 2, "reason": "budget_full",
    "detail": "defrost would bring fleet to 150/100 kW" }]
 ```
-Admin actions appear as `kind: "admin"` with `actor: "owner"`; `store_id` is `null` unless the action targets one store (spoof). Events raised by the server itself (`inconsistent_reading`, `safe_mode`) have `actor: "system"` and `actor_type: null`. Rejected admin requests are `blocked` events with `actor: "unknown"`, `actor_type: null`, `store_id: null`. Event ids keep increasing across `/api/admin/reset` (the log is cleared, so clients can keep polling with their last `since`).
+Admin actions appear as `kind: "admin"` with `actor: "owner"`; `store_id` is `null` unless the action targets one store (spoof). Events raised by the server itself (`inconsistent_reading`) have `actor: "system"` and `actor_type: null`. Rejected admin requests are `blocked` events with `actor: "unknown"`, `actor_type: null`, `store_id: null`. Event ids keep increasing across `/api/admin/reset` (the log is cleared, so clients can keep polling with their last `since`).
 
-`kind` ∈ `controller_unreachable`, `controller_restored`, `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `safe_mode`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `alert`, `admin`.
+`kind` ∈ `controller_unreachable`, `controller_restored`, `allowed`, `blocked`, `needs_approval`, `honeypot_login`, `honeypot_change`, `scope_violation`, `inconsistent_reading`, `approval_requested`, `approved`, `denied`, `token_revoked`, `lease_refused`, `alert`, `admin`.
 
 `alert` events are described under Owner alerts above.
 
@@ -270,7 +262,6 @@ Every `/api/admin/*` request must send the header `X-Token: tok-owner`; otherwis
 - `POST /api/admin/outside_temp` `{ "celsius": 30 }` (−40 to 60, else `400 invalid_value`)
 - `POST /api/admin/spoof` `{ "store_id": 1, "sensor_temp_c": -18 }` (simulated attacker spoof)
 - `POST /api/admin/hacked_coordinator` `{ "store_id": 1, "lease_kw": 500 }` (gate must refuse: above hard cap)
-- `POST /api/admin/unlock` `{}` (owner unlocks safe mode)
 - `POST /api/admin/reset` `{}`
 
 Admin endpoints reply `{ "ok": true, "event_id": 43 }`.
@@ -337,7 +328,6 @@ cb coordinator on|off
 cb heat <celsius>
 cb config show
 cb config set <key> <value>  # kw_limit, daily_limit, max_setpoint_c, max_defrost_ticks, hard_cap.<store id>
-cb unlock
 cb reset
 ```
 `cb status` should print a readable table with colored status if possible (green/red/yellow/blue).

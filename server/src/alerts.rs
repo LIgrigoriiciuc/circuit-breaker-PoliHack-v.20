@@ -238,19 +238,6 @@ mod tests {
     }
 
     #[test]
-    fn unlocking_is_reported_when_it_unlocks_something() {
-        let mut state = AppState::new();
-        state.unlock();
-        assert!(alerts(&state, "settings_changed").is_empty());
-        state.enter_safe_mode(|s| s.id == 3 || s.id == 7);
-        state.unlock();
-        assert_eq!(
-            alerts(&state, "settings_changed"),
-            ["settings changed by owner: safe_mode_stores 3, 7 -> none"]
-        );
-    }
-
-    #[test]
     fn every_changed_limit_is_reported_with_old_and_new() {
         let mut state = AppState::new();
         let put = |state: &mut AppState, body| {

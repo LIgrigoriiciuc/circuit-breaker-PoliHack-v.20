@@ -79,8 +79,6 @@ enum Command {
         #[arg(allow_negative_numbers = true)]
         celsius: f64,
     },
-    /// Owner unlocks every store in safe mode.
-    Unlock,
     /// Restore a healthy fleet and clear the log.
     Reset,
 }
@@ -190,10 +188,6 @@ fn run(cli: Cli) -> Result<()> {
         Command::Heat { celsius } => {
             client.set_outside_temp(celsius)?;
             println!("Outside temperature is now {celsius} °C.");
-        }
-        Command::Unlock => {
-            client.unlock()?;
-            println!("Safe mode unlocked. Counted kW is released once recovery is proven.");
         }
         Command::Reset => {
             client.reset()?;

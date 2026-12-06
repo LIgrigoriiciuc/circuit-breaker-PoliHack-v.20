@@ -31,7 +31,7 @@ The daily budget. In 200 simulated runs at 30 °C the slow attack got 3–6 stor
 With no attack, all 17,900 routine defrosts in 200 simulated hours completed. With one mass defrost per hour, all completed, with a 39.5 s average delay. With one every 10 minutes, 95.5% completed within the hour, with a 146.5 s average delay.
 
 **So an attacker can block honest maintenance?**
-Yes, for risky changes. A filled daily budget refuses them for everyone until old damage drops out of the 10-minute window. Harmless changes still work, and so does ending a defrost on a store that is not in safe mode. The owner can approve a multi-store maintenance window.
+Yes, for risky changes. A filled daily budget refuses them for everyone until old damage drops out of the 10-minute window. Harmless changes still work, and so does ending a defrost. The owner can approve a multi-store maintenance window.
 
 **What happens on a very hot day?**
 Costs rise 5% per degree above 20 °C. At 40 °C a 50 kW store costs the whole 100 kW; above that, a single-store command on it is refused, and it needs an approved multi-store job.
@@ -50,11 +50,8 @@ Some of it. We flag readings the equipment could not produce: falling with the c
 **What if the compressor data is faked too?**
 The checks trust it. That is a limit.
 
-**Does safe mode switch refrigeration off?**
-Never. It blocks remote changes to sensitive fields. That includes a remote "stop defrost"; the simulated controller still ends a defrost by itself when its duration is over.
-
-**How is safe mode lifted?**
-The owner runs `cb unlock`. Held capacity is released only after recovery is proven again. A revoked token stays revoked until the demo is reset.
+**Does the system ever switch refrigeration off?**
+Never. It only refuses remote changes and holds budget; the simulated controller still ends a defrost by itself when its duration is over.
 
 ## AI
 
@@ -93,7 +90,7 @@ No. Gate and coordinator are modules of one server process; the partition is a s
 No. Only a real username and token pair triggers the response. Anything else is logged.
 
 **Can someone with a stolen token lock out the whole fleet on purpose?**
-Yes: two sensitive changes on the fake controller within 60 s put every store in safe mode. Cooling keeps running, but remote changes stop until the owner unlocks.
+No. A sensitive change on the fake controller revokes only that one token. Nobody else is affected and cooling keeps running. A revoked token stays revoked until the demo is reset.
 
 **Why would an attacker find the fake page?**
 In a real network it would sit where scanning finds it. In the demo we visit it with `cb honeypot`.
@@ -101,7 +98,7 @@ In a real network it would sit where scanning finds it. In the demo we visit it 
 ## Alerts
 
 **How is the owner alerted?**
-The server raises one `alert` event per incident: more than 80% of the kW budget in use, three blocked risky commands by the same caller within 30 s, use of the fake controller, a physically inconsistent reading, a disabled token, or a setting changed with the owner's token (limits, defense, normal operations, unlock). `cb alerts` lists them and `cb watch` highlights them in red. If a Telegram bot token and chat id are set when the server starts, each alert is also sent as a Telegram message; this never delays the gate, and a failed message is only noted on the server console, not retried. There is no email, SMS or phone call, and an alert does not need to be acknowledged.
+The server raises one `alert` event per incident: more than 80% of the kW budget in use, three blocked risky commands by the same caller within 30 s, use of the fake controller, a physically inconsistent reading, a disabled token, or a setting changed with the owner's token (limits, defense, normal operations). `cb alerts` lists them and `cb watch` highlights them in red. If a Telegram bot token and chat id are set when the server starts, each alert is also sent as a Telegram message; this never delays the gate, and a failed message is only noted on the server console, not retried. There is no email, SMS or phone call, and an alert does not need to be acknowledged.
 
 **What if the owner's login is stolen?**
 It is still all-powerful: it can switch the defense off or raise the limits, and the alert does not stop that. But each such change raises an alert with the old and new value, and switching the defense off always does, so with Telegram configured the real owner hears of it at once. A reset also clears the log and its alerts without raising one; messages already sent to Telegram stay there.
@@ -109,7 +106,7 @@ It is still all-powerful: it can switch the defense off or raise the limits, and
 ## Approvals
 
 **Doesn't an approval just reopen the hole?**
-For one store it bypasses nothing: safe mode and both budgets are checked when the owner approves. For several stores it deliberately grants extra budget and exempts that planned warmth from the daily count, for at most 3 minutes. A careless owner widens the limit.
+For one store it bypasses nothing: both budgets are checked when the owner approves. For several stores it deliberately grants extra budget and exempts that planned warmth from the daily count, for at most 3 minutes. A careless owner widens the limit.
 
 **Can an attacker pile extra commands onto an approved window?**
 No. Further risky commands on those stores from anyone but the owner are refused until they recover or the window ends.

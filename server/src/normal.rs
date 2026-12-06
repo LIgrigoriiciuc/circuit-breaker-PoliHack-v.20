@@ -131,7 +131,7 @@ pub fn tick(state: &mut AppState, rng: &mut impl Rng) {
 }
 
 /// Tries a routine defrost. Lack of budget or lease puts it back in the queue;
-/// any other refusal (safe mode, disabled token) ends it.
+/// any other refusal (disabled token) ends it.
 fn attempt(state: &mut AppState, mut job: Job) {
     let Some(response) = send(
         state,

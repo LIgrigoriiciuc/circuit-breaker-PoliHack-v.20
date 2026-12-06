@@ -1,7 +1,7 @@
 //! Every remote command passes through here. Checks run in the order given in CLAUDE.md.
 //!
 //! 1 identity, 2 reach, 3 sensitivity, 4 owner limits, 5 AI scope and approval,
-//! safe mode, 6 budgets (per day, then at once or the store's lease when offline)
+//! 6 budgets (per day, then at once or the store's lease when offline)
 //! and 7 logging.
 
 use serde::{Deserialize, Serialize};
@@ -11,8 +11,7 @@ use crate::alerts;
 use crate::approvals::{self, Queued};
 use crate::coordinator::{self, LeaseError};
 use crate::field::Change;
-use crate::honeypot::{self, Signal};
-use crate::state::{ActorType, AppState, EventKind, Limits, Status, Store};
+use crate::state::{ActorType, AppState, EventKind, Limits, Store};
 
 /// Reason given when the at-once budget has no room.
 pub const BUDGET_FULL: &str = "budget_full";
@@ -187,9 +186,6 @@ pub fn handle(state: &mut AppState, cmd: &Command) -> CommandResponse {
     if verdict.revoke {
         state.revoke_token(&cmd.actor, cmd.actor_type, verdict.reason);
     }
-    if verdict.kind == EventKind::HoneypotChange {
-        honeypot::record_signal(state, Signal::HoneypotChange);
-    }
     if verdict.decision == Decision::Block && is_risky(cmd) {
         alerts::blocked_command(state, &caller_name(cmd), &targets);
     }
@@ -213,9 +209,32 @@ fn caller_name(cmd: &Command) -> String {
     }
 }
 
-/// The heart of the gate: answers allow, block or needs approval.
-/// The checks run from top to bottom, and the first one that says no wins.
-/// Check 7 (log it) happens afterwards, in `handle`.
+/// The heart of the gate: every command comes through here and gets one of
+/// three answers: allow, block, or needs approval (the owner decides).
+///
+/// The checks run from top to bottom, and the first one that says no wins:
+///
+/// ```text
+///  1. Who are you?            Is the token valid, and not disabled?
+///     (decoy tool)            An AI calling the fake tool is disabled on the spot.
+///     (defense off?)          Demo switch: skip checks 2-6 and allow everything.
+///  2. Is this store yours?    A contractor can only touch their own stores.
+///  3. Is it risky?            Only two settings are known to be harmless.
+///                             Anything we don't know counts as risky.
+///  4. Within the owner's      For example: the setpoint can't go above -16 °C,
+///     limits?                 a defrost can't last longer than the owner allows.
+///  5. AI: does it match       The store in the AI's request must be the store in
+///     its ticket?             its ticket (only the number is compared, never the
+///                             text). If not: blocked, and the AI is disabled.
+///     (store reachable?)      If we can't see the controller, we refuse.
+///     (owner approval?)       An AI, or a job on several stores, waits for the owner.
+///  6. Is there budget left?   The "at once" budget: at most 100 kW at risk, each
+///                             store counted as its size x the hot-day factor.
+///                             If it fits, the store takes its share.
+///  7. Log it.                 Every decision is written to the event log. This
+///                             happens afterwards, in `handle`.
+/// ```
+///
 /// A request for several stores passes only if it passes for every one of them.
 fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
     let what = format!("{} = {}", cmd.field, cmd.value);
@@ -303,19 +322,6 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
                 format!("{what} on store {id}{}", quote(cmd)),
             );
         }
-    }
-
-    // Safe mode blocks every remote change to a sensitive field. It comes after
-    // check 5 so that it never hides an agent acting outside its ticket.
-    if let Some(&index) = indices
-        .iter()
-        .find(|&&i| state.stores[i].status == Status::SafeMode)
-    {
-        let id = state.stores[index].id;
-        return block(
-            "store_in_safe_mode",
-            format!("{what}: store {id} is in safe mode"),
-        );
     }
 
     // Can't see the store's controller: refuse.
@@ -786,8 +792,6 @@ mod tests {
         cmd.store_ids = vec![1, 99];
         assert_decision(&mut state, &cmd, Decision::Block, "unknown_store");
         cmd.store_ids = vec![1, 2];
-        state.stores[1].status = Status::SafeMode;
-        assert_decision(&mut state, &cmd, Decision::Block, "store_in_safe_mode");
         assert!(state.pending_approvals.is_empty());
 
         // An AI can't widen its ticket by listing more stores.
@@ -841,18 +845,6 @@ mod tests {
         let cmd = ai(1, 12, "display_language");
         assert_decision(&mut state, &cmd, Decision::Allow, "harmless_field");
         assert!(state.revoked_actors.is_empty());
-    }
-
-    #[test]
-    fn safe_mode_does_not_hide_a_scope_violation() {
-        let mut state = AppState::new();
-        state.stores[0].status = Status::SafeMode;
-        assert_decision(
-            &mut state,
-            &ai(1, 12, "defrost"),
-            Decision::Block,
-            "scope_violation",
-        );
     }
 
     #[test]
@@ -1071,18 +1063,6 @@ mod tests {
         let mut intruder = defrost(1);
         intruder.token = "guess".into();
         assert_decision(&mut state, &intruder, Decision::Block, "invalid_token");
-    }
-
-    #[test]
-    fn safe_mode_blocks_sensitive_changes_only() {
-        let mut state = AppState::new();
-        state.stores[0].status = Status::SafeMode;
-        for cmd in [defrost(1), ion(1, "defrost", json!(false))] {
-            assert_decision(&mut state, &cmd, Decision::Block, "store_in_safe_mode");
-        }
-        let harmless = ion(1, "display_brightness", json!(3));
-        assert_decision(&mut state, &harmless, Decision::Allow, "harmless_field");
-        assert_decision(&mut state, &defrost(2), Decision::Allow, "within_budget");
     }
 
     fn offline() -> AppState {
