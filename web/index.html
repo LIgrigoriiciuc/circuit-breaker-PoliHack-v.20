@@ -133,15 +133,11 @@
     .buttons { display: flex; gap: 8px; }
 
     /* Owner settings */
-    .tabs { display: flex; align-items: flex-end; }
-    .tabs button { background: var(--raised); border-bottom-color: var(--light); }
-    .tabs button[aria-selected="true"] { background: var(--surface); border-bottom: 0; margin-bottom: -2px; position: relative; z-index: 1; padding-bottom: 8px; }
     .panel { padding: 12px; }
     .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
     label { display: flex; flex-direction: column; gap: 4px; font-weight: 700; }
     input { font: 600 13px/18px var(--mono); padding: 4px 8px; background: var(--sunken); border: 2px solid; border-color: var(--mid) var(--light) var(--light) var(--mid); }
     td input { width: 80px; padding: 2px 4px; }
-    #quota-total { font-weight: 700; margin-bottom: 8px; text-align: right; }
     .message { display: flex; align-items: center; gap: 8px; padding: 4px 8px; }
     .message .mark { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; background: var(--title); color: #fff; font: 700 12px var(--headline); }
     .message.error .mark { background: var(--risk); }
@@ -172,7 +168,7 @@
         <span class="mono" id="command-message" role="status"></span>
         <span class="mono">Outside: <span id="outside-temp">--</span> °C</span>
       </div>
-      <div id="offline-strip" hidden>COORDINATOR OFFLINE — each store may only spend its own offline quota</div>
+      <div id="offline-strip" hidden>COORDINATOR OFFLINE — the central budget is unavailable; stores act on their own</div>
 
       <div class="content">
         <section>
@@ -187,13 +183,9 @@
           <div>
             <h2 class="heading">Fleet Budget</h2>
             <div class="meter">
-              <div class="meter-label"><span>Risk now:</span><span class="mono" id="kw-text">--</span></div>
-              <div class="segments sunken" id="kw-bar" role="progressbar" aria-label="Risk now"></div>
+              <div class="meter-label"><span>Cooling at risk:</span><span class="mono" id="kw-text">--</span></div>
+              <div class="segments sunken" id="kw-bar" role="progressbar" aria-label="Cooling at risk"></div>
               <div class="small" id="approved-text"></div>
-            </div>
-            <div class="meter">
-              <div class="meter-label"><span>Today's damage:</span><span class="mono" id="daily-text">--</span></div>
-              <div class="segments sunken" id="daily-bar" role="progressbar" aria-label="Today's damage"></div>
             </div>
           </div>
           <div class="legend small">
@@ -269,25 +261,11 @@
       </header>
       <div class="window-body">
         <div>
-          <div class="tabs" role="tablist">
-            <button type="button" role="tab" id="tab-limits" aria-selected="true" aria-controls="panel-limits">Limits</button>
-            <button type="button" role="tab" id="tab-quotas" aria-selected="false" aria-controls="panel-quotas">Offline quotas</button>
-          </div>
-          <div class="window panel" role="tabpanel" id="panel-limits">
+          <div class="window panel" id="panel-limits">
             <div class="fields">
               <label>Fleet risk limit (kW)<input type="number" step="any" data-key="kw_limit"></label>
-              <label>Daily damage limit<input type="number" step="any" data-key="daily_limit"></label>
               <label>Highest setpoint (°C, ≤ −16)<input type="number" step="0.5" data-key="max_setpoint_c"></label>
               <label>Longest defrost (ticks)<input type="number" step="1" data-key="max_defrost_ticks"></label>
-            </div>
-          </div>
-          <div class="window panel" role="tabpanel" id="panel-quotas" hidden>
-            <div class="mono" id="quota-total"></div>
-            <div class="table-wrap sunken">
-              <table>
-                <thead><tr><th>Store</th><th>Offline quota (kW)</th><th>Store</th><th>Offline quota (kW)</th></tr></thead>
-                <tbody class="mono" id="quota-body"></tbody>
-              </table>
             </div>
           </div>
         </div>
@@ -399,7 +377,7 @@
       const card = element("div", undefined, "window store " + (offline ? "unavailable" : s.status));
       if (highlighted.get(s.id) > Date.now()) card.classList.add("alerted");
       card.title = `${s.name} · setpoint ${s.setpoint_c} °C · compressor ${s.compressor_kw} kW` +
-        ` · offline quota ${s.lease_kw} / ${s.hard_cap_kw} kW`;
+        ``;
       const top = element("div", undefined, "store-top");
       top.append(
         element("span", "STORE " + s.id, "store-name"),
@@ -435,8 +413,6 @@
     showSegments("kw-bar", Math.max(b.kw_at_risk - b.approved_kw, 0), b.kw_limit);
     byId("kw-text").textContent = `${number(b.kw_at_risk)} / ${number(b.kw_limit)} kW`;
     byId("approved-text").textContent = b.approved_kw > 0 ? `of which ${number(b.approved_kw)} kW approved maintenance` : "";
-    showSegments("daily-bar", b.daily_used, b.daily_limit);
-    byId("daily-text").textContent = `${number(Math.round(b.daily_used))} / ${number(b.daily_limit)}`;
 
     byId("legit-text").textContent =
       `Legitimate work: ${state.legit_completed} completed · avg delay ${state.legit_avg_delay_s.toFixed(1)} s · ${state.stores.length} stores monitored`;
@@ -644,41 +620,15 @@
   let config = null; // as the server last reported it
   let edited = false;
   const limitInputs = () => [...document.querySelectorAll("#panel-limits input")];
-  const quotaInputs = () => [...document.querySelectorAll("#quota-body input")];
 
   function settingsMessage(text, isError) {
     byId("settings-text").textContent = text;
     byId("settings-message").classList.toggle("error", Boolean(isError));
   }
 
-  function showQuotaTotal() {
-    const sum = quotaInputs().reduce((total, input) => total + (Number(input.value) || 0), 0);
-    const limit = Number(limitInputs()[0].value) || 0;
-    byId("quota-total").textContent = `Quotas: ${number(sum)} of ${number(limit)} kW`;
-  }
-
   function fillSettings() {
     for (const input of limitInputs()) input.value = config[input.dataset.key];
-    const half = Math.ceil(config.stores.length / 2);
-    byId("quota-body").replaceChildren(...config.stores.slice(0, half).map((_, i) => {
-      const row = element("tr");
-      for (const store of [config.stores[i], config.stores[i + half]]) {
-        if (!store) continue;
-        const input = element("input");
-        input.type = "number";
-        input.min = 0;
-        input.step = "any";
-        input.value = store.hard_cap_kw;
-        input.dataset.store = store.id;
-        input.setAttribute("aria-label", "Offline quota of store " + store.id);
-        const cell = element("td");
-        cell.append(input);
-        row.append(element("td", "STORE " + String(store.id).padStart(2, "0")), cell);
-      }
-      return row;
-    }));
     edited = false;
-    showQuotaTotal();
   }
 
   // Doesn't overwrite what the owner is typing unless asked to.
@@ -690,7 +640,7 @@
       config = fresh;
       fillSettings();
       // A reload after the owner's own change keeps the result message on screen.
-      if (first || force) settingsMessage("Highest setpoint must be ≤ −16 °C; quotas may not exceed the fleet limit.");
+      if (first || force) settingsMessage("Highest setpoint must be ≤ −16 °C; a longer defrost means a warmer store.");
     } catch (error) {
       settingsMessage("Settings unavailable: " + error.message, true);
     }
@@ -706,18 +656,6 @@
       }
       if (Number(input.value) !== config[input.dataset.key]) changes[input.dataset.key] = Number(input.value);
     }
-    const stores = [];
-    for (const input of quotaInputs()) {
-      const id = Number(input.dataset.store);
-      if (input.value === "") {
-        settingsMessage(`Fill in the quota of store ${id}.`, true);
-        return false;
-      }
-      if (Number(input.value) !== config.stores.find((s) => s.id === id).hard_cap_kw) {
-        stores.push({ id, hard_cap_kw: Number(input.value) });
-      }
-    }
-    if (stores.length) changes.stores = stores;
     if (!Object.keys(changes).length) {
       settingsMessage("Nothing to change.");
       return true;
@@ -736,7 +674,6 @@
 
   byId("settings-window").addEventListener("input", () => {
     edited = true;
-    showQuotaTotal();
   });
   byId("btn-settings-apply").onclick = applySettings;
   byId("btn-settings-ok").onclick = async () => {
@@ -749,15 +686,6 @@
   byId("btn-close-settings").onclick = () => {
     byId("settings-window").hidden = true;
   };
-
-  for (const [tab, other] of [["limits", "quotas"], ["quotas", "limits"]]) {
-    byId("tab-" + tab).onclick = () => {
-      byId("tab-" + tab).setAttribute("aria-selected", "true");
-      byId("tab-" + other).setAttribute("aria-selected", "false");
-      byId("panel-" + tab).hidden = false;
-      byId("panel-" + other).hidden = true;
-    };
-  }
 
   // ---------- Polling ----------
   // The next poll starts only after this one ends, so requests never pile up.
