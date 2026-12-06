@@ -1,515 +1,330 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Circuit Breaker — Security & Energy Dashboard</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Circuit Breaker — Fleet Monitor</title>
+  <!-- Fonts are optional and never block the page: without internet the system fonts are used. -->
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700&amp;family=Lato:wght@400;700&amp;family=Source+Code+Pro:wght@600;700&amp;display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <style>
     :root {
-      --bg: #0b0f19;
-      --panel: #131a2a;
-      --border: #23304a;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --green: #16a34a;
-      --green-bg: rgba(22, 163, 74, 0.18);
-      --red: #dc2626;
-      --red-bg: rgba(220, 38, 38, 0.22);
-      --yellow: #eab308;
-      --yellow-bg: rgba(234, 179, 8, 0.2);
-      --blue: #2563eb;
-      --blue-bg: rgba(37, 99, 235, 0.22);
+      --teal: #008080;
+      --surface: #C0C0C0;
+      --raised: #D4D0C8;
+      --sunken: #FFFFFF;
+      --title: #000080;
+      --light: #FFFFFF;
+      --mid: #808080;
+      --dark: #404040;
+      --ok: #008000;
+      --risk: #CC0000;
+      --recovering: #FFCC00;
+      --safe: #0055AA;
+      --crt: #071407;
+      --green: #33FF33;
+      --headline: "Archivo", Arial, sans-serif;
+      --body: "Lato", "Segoe UI", sans-serif;
+      --mono: "Source Code Pro", Consolas, monospace;
     }
+    * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; }
+    [hidden] { display: none !important; }
+    body { background: var(--teal); color: #000; font: 400 14px/20px var(--body); padding: 16px; }
+    .page { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
 
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+    /* Bevels and windows */
+    .window, .box, button { border: 2px solid; border-color: var(--light) var(--dark) var(--dark) var(--light); }
+    .window { background: var(--surface); }
+    .sunken { background: var(--sunken); border: 2px solid; border-color: var(--mid) var(--light) var(--light) var(--mid); }
+    .title-bar { background: var(--title); color: #fff; padding: 4px 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .title-bar h1, .title-bar h2 { font: 700 14px/18px var(--headline); display: flex; align-items: center; gap: 8px; }
+    .title-bar.red { background: var(--risk); }
+    h2.heading { font: 700 16px/20px var(--headline); }
+    .mono { font-family: var(--mono); font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .small { font: 700 12px/16px var(--body); }
 
-    body {
-      background: var(--bg);
-      color: var(--text);
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      padding: 16px 20px;
-      line-height: 1.4;
-    }
+    button { background: var(--raised); color: #000; font: 700 14px/18px var(--body); padding: 4px 16px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; }
+    button:active { border-color: var(--dark) var(--light) var(--light) var(--dark); }
+    button:disabled { color: var(--mid); cursor: default; }
+    button.close { width: 20px; height: 20px; padding: 0; justify-content: center; font: 700 12px/1 var(--headline); }
+    button:focus-visible, input:focus-visible { outline: 2px solid var(--title); outline-offset: 1px; }
+    .dot { display: inline-block; width: 12px; height: 12px; border: 1px solid var(--dark); background: var(--ok); }
+    .dot.off { background: var(--risk); }
 
-    /* Coordinator offline banner */
-    #offline-banner {
-      display: none;
-      background: var(--red);
-      color: #fff;
-      text-align: center;
-      font-size: 1.6rem;
-      font-weight: 900;
-      letter-spacing: 1px;
-      padding: 14px;
-      border-radius: 10px;
-      margin-bottom: 14px;
-      animation: pulse 1.2s infinite;
-    }
-    @keyframes pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.78; }
-    }
+    /* Toolbar and warning */
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 2px solid var(--mid); }
+    .toolbar .spacer { flex: 1; }
+    #offline-strip { background: var(--recovering); font-weight: 700; padding: 4px 12px; text-align: center; }
 
-    /* Top bar: indicators */
-    .topbar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
-      align-items: center;
-      justify-content: space-between;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px 18px;
-      margin-bottom: 16px;
-    }
-    .status-group {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 16px;
-      align-items: center;
-    }
-    .badge {
-      padding: 6px 14px;
-      border-radius: 8px;
-      font-weight: 800;
-      font-size: 1.05rem;
-    }
-    .badge-on { background: var(--green); color: #fff; }
-    .badge-off { background: var(--red); color: #fff; }
-    .stat-pill {
-      background: #1b2438;
-      border: 1px solid var(--border);
-      padding: 6px 14px;
-      border-radius: 8px;
-      font-size: 1rem;
-      font-weight: 600;
-    }
-    .stat-pill span { color: #38bdf8; font-weight: 800; }
+    /* Stores and budget */
+    .content { display: grid; grid-template-columns: minmax(0, 9fr) minmax(250px, 3fr); gap: 16px; padding: 12px; }
+    .section-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .stores { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+    .store { padding: 8px; color: #fff; }
+    .store.ok { background: var(--ok); }
+    .store.at_risk { background: var(--risk); }
+    .store.recovering { background: var(--recovering); color: #000; }
+    .store.safe_mode { background: var(--safe); }
+    .store.unavailable { background: var(--dark); }
+    .store.alerted { outline: 3px solid #fff; outline-offset: 1px; box-shadow: 0 0 14px 4px var(--risk); }
+    .store-top { display: flex; justify-content: space-between; gap: 4px; margin-bottom: 4px; }
+    .store-name { font: 700 14px/18px var(--headline); white-space: nowrap; }
+    .store-bottom { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; }
+    .store-temp { font-size: 15px; font-weight: 700; }
 
-    /* Owner demo buttons */
-    .demo-controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-    .btn {
-      border: none;
-      border-radius: 8px;
-      padding: 8px 13px;
-      font-weight: 700;
-      font-size: 0.9rem;
-      cursor: pointer;
-      color: #fff;
-      background: #334155;
-      transition: transform 0.1s, opacity 0.15s;
-    }
-    .btn:hover { opacity: 0.9; }
-    .btn:active { transform: scale(0.97); }
-    .btn-green { background: var(--green); }
-    .btn-red { background: var(--red); }
-    .btn-blue { background: var(--blue); }
-    .btn-amber { background: #d97706; }
+    .side { padding: 12px; display: flex; flex-direction: column; justify-content: space-between; gap: 16px; }
+    .side h2 { padding-bottom: 4px; margin-bottom: 12px; border-bottom: 2px solid var(--mid); }
+    .meter { margin-bottom: 16px; }
+    .meter-label { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-weight: 700; margin-bottom: 4px; }
+    .segments { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; padding: 4px; }
+    .segments div { height: 20px; background: var(--raised); }
+    .segments div.on { background: var(--title); }
+    .segments div.on.high { background: var(--risk); }
+    .legend { display: flex; flex-direction: column; gap: 4px; }
+    .legend div { display: flex; align-items: center; gap: 8px; }
+    .swatch { width: 12px; height: 12px; border: 1px solid var(--dark); }
 
-    /* The AI moment card */
-    #ai-alert-card {
-      display: none;
-      background: linear-gradient(135deg, #450a0a, #7f1d1d);
-      border: 2px solid #f87171;
-      border-radius: 12px;
-      padding: 18px 22px;
-      margin-bottom: 16px;
-      box-shadow: 0 0 25px rgba(220, 38, 38, 0.35);
-    }
-    .ai-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 8px;
-    }
-    .ai-title {
-      font-size: 1.35rem;
-      font-weight: 900;
-      color: #fecaca;
-    }
-    .ai-subtitle {
-      font-size: 1.05rem;
-      font-weight: 700;
-      color: #fde047;
-      margin-bottom: 10px;
-    }
-    .ai-detail-box {
-      background: rgba(0, 0, 0, 0.45);
-      border: 1px solid #f87171;
-      border-radius: 8px;
-      padding: 12px;
-      font-family: monospace;
-      font-size: 1.05rem;
-      color: #fff;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
+    /* Tables */
+    .block { padding: 0 12px 12px; }
+    .table-wrap { overflow: auto; }
+    .events { max-height: 300px; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th { background: var(--surface); font: 700 12px/16px var(--body); text-align: left; padding: 4px 8px; border-right: 1px solid var(--mid); border-bottom: 2px solid var(--mid); position: sticky; top: 0; }
+    td { padding: 4px 8px; border-bottom: 1px solid var(--raised); vertical-align: top; }
+    .nowrap { white-space: nowrap; }
+    .kind { font-weight: 700; white-space: nowrap; }
+    .kind.green { color: var(--ok); }
+    .kind.red { color: var(--risk); }
+    .kind.amber { color: #8A6100; }
+    .kind.blue { color: var(--safe); }
+    tr.alert-event td { background: var(--risk); color: #fff; }
+    tr.alert-event .kind { color: #fff; }
+    .empty { color: var(--dark); padding: 8px; }
 
-    /* Main layout */
-    .main-grid {
-      display: grid;
-      grid-template-columns: 1.45fr 1fr;
-      gap: 18px;
-    }
-    @media (max-width: 1100px) {
-      .main-grid { grid-template-columns: 1fr; }
-    }
+    /* Status bar */
+    .status-bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 12px; border-top: 2px solid var(--light); }
+    .status-bar div { padding: 4px 8px; border: 1px solid; border-color: var(--mid) var(--light) var(--light) var(--mid); }
+    .status-bar .grow { flex: 1; font-weight: 700; }
 
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
-    }
-    .card-title {
-      font-size: 1.2rem;
-      font-weight: 800;
-      margin-bottom: 12px;
-      color: #e2e8f0;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
+    /* Alerts */
+    #alerts-list { margin: 8px; max-height: 160px; overflow: auto; }
+    .alert-row { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 4px 8px; border-bottom: 1px solid var(--raised); }
+    .alert-row b { color: var(--risk); }
+    .flash { animation: flash 0.4s step-end 4; }
+    @keyframes flash { 50% { box-shadow: 0 0 0 4px var(--recovering); } }
+    /* Pop-ups never swallow clicks meant for the buttons underneath. */
+    #toasts { position: fixed; right: 16px; bottom: 16px; z-index: 10; pointer-events: none; display: flex; flex-direction: column; gap: 8px; width: min(360px, calc(100vw - 32px)); }
+    .toast { box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.4); }
+    .toast p { padding: 8px; }
 
-    /* Grid of 20 stores (5x4) */
-    .stores-grid {
-      display: grid;
-      grid-template-columns: repeat(5, 1fr);
-      gap: 10px;
-    }
-    @media (max-width: 750px) {
-      .stores-grid { grid-template-columns: repeat(4, 1fr); }
-    }
-    .store-tile {
-      border-radius: 10px;
-      padding: 12px 10px;
-      text-align: center;
-      border: 2px solid transparent;
-      transition: background 0.2s, border-color 0.2s;
-    }
-    .store-ok { background: var(--green-bg); border-color: var(--green); }
-    .store-at_risk { background: var(--red-bg); border-color: var(--red); }
-    .store-recovering { background: var(--yellow-bg); border-color: var(--yellow); }
-    .store-safe_mode { background: var(--blue-bg); border-color: var(--blue); }
+    /* Prompt injection terminal and approvals */
+    /* A real pop-up: on screen without scrolling. */
+    #ai-window { position: fixed; left: 16px; bottom: 16px; z-index: 9; width: min(520px, calc(100vw - 32px)); box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.4); }
+    .crt { margin: 4px; padding: 12px; background: var(--crt) repeating-linear-gradient(0deg, rgba(0,0,0,0.28) 0 1px, transparent 1px 3px); color: var(--green); font-family: var(--mono); font-weight: 600; display: flex; flex-direction: column; gap: 8px; border: 2px solid; border-color: var(--dark) var(--light) var(--light) var(--dark); overflow-wrap: anywhere; }
+    .crt-head { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--green); padding-bottom: 4px; }
+    .invert { background: var(--green); color: var(--crt); padding: 0 4px; }
+    .amber { color: var(--recovering); }
+    .crt-alert { color: #FF4444; font-size: 15px; }
+    .cursor { display: inline-block; width: 10px; height: 16px; background: var(--green); vertical-align: middle; animation: blink 1s step-end infinite; }
+    @keyframes blink { 50% { opacity: 0; } }
+    .window-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+    #approvals-body tr { cursor: pointer; }
+    #approvals-body tr[aria-selected="true"] { background: var(--title); color: #fff; }
+    .actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+    .buttons { display: flex; gap: 8px; }
 
-    .store-id {
-      font-size: 1.15rem;
-      font-weight: 900;
-      margin-bottom: 4px;
-    }
-    .store-kw {
-      font-size: 1.35rem;
-      font-weight: 800;
-    }
-    .store-temp {
-      font-size: 0.95rem;
-      color: #cbd5e1;
-      margin-top: 2px;
-    }
-    .store-status-tag {
-      display: inline-block;
-      margin-top: 5px;
-      font-size: 0.72rem;
-      font-weight: 800;
-      text-transform: uppercase;
-      padding: 2px 6px;
-      border-radius: 4px;
-      background: rgba(0, 0, 0, 0.35);
-    }
+    /* Owner settings */
+    .tabs { display: flex; align-items: flex-end; }
+    .tabs button { background: var(--raised); border-bottom-color: var(--light); }
+    .tabs button[aria-selected="true"] { background: var(--surface); border-bottom: 0; margin-bottom: -2px; position: relative; z-index: 1; padding-bottom: 8px; }
+    .panel { padding: 12px; }
+    .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-weight: 700; }
+    input { font: 600 13px/18px var(--mono); padding: 4px 8px; background: var(--sunken); border: 2px solid; border-color: var(--mid) var(--light) var(--light) var(--mid); }
+    td input { width: 80px; padding: 2px 4px; }
+    #quota-total { font-weight: 700; margin-bottom: 8px; text-align: right; }
+    .message { display: flex; align-items: center; gap: 8px; padding: 4px 8px; }
+    .message .mark { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; background: var(--title); color: #fff; font: 700 12px var(--headline); }
+    .message.error .mark { background: var(--risk); }
 
-    /* Budget bars */
-    .budget-section { margin-top: 16px; }
-    .budget-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      margin-bottom: 6px;
-      font-weight: 800;
-      font-size: 1.15rem;
+    @media (max-width: 900px) {
+      .content { grid-template-columns: minmax(0, 1fr); }
+      .stores { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
-    .approved-tag {
-      color: #38bdf8;
-      font-size: 1rem;
-      margin-left: 8px;
-    }
-    .progress-track {
-      width: 100%;
-      height: 24px;
-      background: #1e293b;
-      border-radius: 8px;
-      overflow: hidden;
-      border: 1px solid var(--border);
-    }
-    .progress-fill {
-      height: 100%;
-      width: 0%;
-      background: var(--green);
-      transition: width 0.25s ease, background 0.25s ease;
-    }
-    .daily-wrap { margin-top: 12px; }
-    .daily-header {
-      display: flex;
-      justify-content: space-between;
-      font-size: 0.95rem;
-      color: var(--muted);
-      font-weight: 700;
-      margin-bottom: 4px;
-    }
-    .progress-track-sm {
-      width: 100%;
-      height: 12px;
-      background: #1e293b;
-      border-radius: 6px;
-      overflow: hidden;
-    }
-    .progress-fill-sm {
-      height: 100%;
-      width: 0%;
-      background: #38bdf8;
-      transition: width 0.25s ease;
-    }
-
-    /* Approvals */
-    #approvals-container {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      margin-bottom: 16px;
-    }
-    .approval-item {
-      background: rgba(234, 179, 8, 0.14);
-      border: 1px solid var(--yellow);
-      border-radius: 10px;
-      padding: 12px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-    }
-    .approval-text { font-size: 0.98rem; font-weight: 600; }
-    .approval-actions { display: flex; gap: 8px; flex-shrink: 0; }
-
-    /* Event feed */
-    .events-list {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      max-height: 540px;
-      overflow-y: auto;
-    }
-    .event-row {
-      border-left: 5px solid var(--muted);
-      background: #182136;
-      border-radius: 8px;
-      padding: 9px 12px;
-      font-size: 0.95rem;
-    }
-    .ev-green { border-left-color: var(--green); background: rgba(22, 163, 74, 0.12); }
-    .ev-yellow { border-left-color: var(--yellow); background: rgba(234, 179, 8, 0.12); }
-    .ev-blue { border-left-color: var(--blue); background: rgba(37, 99, 235, 0.14); }
-    .ev-red { border-left-color: var(--red); background: rgba(220, 38, 38, 0.15); }
-
-    .ev-top {
-      display: flex;
-      justify-content: space-between;
-      font-weight: 800;
-      margin-bottom: 3px;
-      font-size: 0.9rem;
-    }
-    .ev-meta { color: var(--muted); font-weight: 600; }
-    .ev-body { color: #f8fafc; word-break: break-word; }
-    .ev-detail { color: #cbd5e1; font-size: 0.88rem; margin-top: 2px; word-break: break-word; }
-
-    /* Owner alerts */
-    .ev-alert { border-left-color: #fecaca; background: var(--red); }
-    .ev-alert .ev-meta, .ev-alert .ev-detail { color: #fff; }
-
-    #alerts-panel {
-      display: none;
-      background: var(--red);
-      color: #fff;
-      border: 2px solid #f87171;
-      border-radius: 12px;
-      padding: 12px 18px;
-      margin-bottom: 16px;
-    }
-    #alerts-panel.flash { animation: alert-flash 0.5s ease-in-out 3; }
-    @keyframes alert-flash {
-      50% { background: #f87171; box-shadow: 0 0 28px rgba(248, 113, 113, 0.85); }
-    }
-    .alerts-header {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-size: 1.2rem;
-      font-weight: 800;
-      margin-bottom: 8px;
-    }
-    .alerts-count {
-      background: #fff;
-      color: var(--red);
-      border-radius: 999px;
-      min-width: 28px;
-      padding: 1px 9px;
-      text-align: center;
-      font-size: 0.95rem;
-      font-weight: 900;
-    }
-    #alerts-list { display: flex; flex-direction: column; gap: 6px; }
-    .alert-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px 12px;
-      align-items: baseline;
-      background: rgba(0, 0, 0, 0.25);
-      border-radius: 8px;
-      padding: 7px 12px;
-      font-size: 0.95rem;
-    }
-    .alert-time { font-weight: 600; font-variant-numeric: tabular-nums; }
-    .alert-title { font-weight: 900; }
-    .alert-detail { flex: 1 1 260px; word-break: break-word; }
-
-    #toasts {
-      position: fixed;
-      right: 18px;
-      bottom: 18px;
-      z-index: 10;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      width: min(360px, calc(100vw - 36px));
-    }
-    .toast {
-      background: var(--red);
-      color: #fff;
-      border: 2px solid #f87171;
-      border-radius: 12px;
-      padding: 12px 16px;
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
-      animation: toast-in 0.25s ease-out;
-    }
-    @keyframes toast-in { from { opacity: 0; transform: translateY(12px); } }
-    .toast .alert-title { margin-bottom: 3px; }
-    .toast .alert-detail { font-size: 0.92rem; }
-
-    .store-tile.store-alerted {
-      outline: 3px solid #fff;
-      outline-offset: 2px;
-      box-shadow: 0 0 18px 6px var(--red);
-    }
+    @media (max-width: 560px) { .stores { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   </style>
 </head>
 <body>
+  <div class="page">
 
-  <!-- Coordinator offline banner -->
-  <div id="offline-banner">⚠️ COORDINATOR OFFLINE ⚠️</div>
+    <main class="window">
+      <header class="title-bar">
+        <h1><span class="dot" aria-hidden="true"></span>Circuit Breaker — Fleet Monitor</h1>
+        <span class="small" id="conn-status">connecting…</span>
+      </header>
 
-  <!-- Topbar -->
-  <div class="topbar">
-    <div class="status-group">
-      <div id="defense-badge" class="badge badge-on">Defense: ON</div>
-      <div class="stat-pill">🌡️ Outside: <span id="outside-temp">-- °C</span></div>
-      <div class="stat-pill">
-        ✅ Legitimate jobs: <span id="legit-completed">0</span> completed,
-        average delay <span id="legit-delay">0.0</span> s
+      <div class="toolbar">
+        <button type="button" id="btn-defense"><span class="dot" id="dot-defense"></span><span id="lbl-defense">Defense: …</span></button>
+        <button type="button" id="btn-coordinator"><span class="dot" id="dot-coordinator"></span><span id="lbl-coordinator">Coordinator: …</span></button>
+        <button type="button" id="btn-unlock">Unlock</button>
+        <button type="button" id="btn-reset">Reset</button>
+        <button type="button" id="btn-show-settings">Settings</button>
+        <span class="spacer"></span>
+        <span class="mono" id="command-message" role="status"></span>
+        <span class="mono">Outside: <span id="outside-temp">--</span> °C</span>
       </div>
-    </div>
+      <div id="offline-strip" hidden>COORDINATOR OFFLINE — each store may only spend its own offline quota</div>
 
-    <!-- Owner demo buttons -->
-    <div class="demo-controls">
-      <button class="btn btn-green" onclick="postAdmin('/api/admin/defense', {enabled: true})">Defense ON</button>
-      <button class="btn btn-red" onclick="postAdmin('/api/admin/defense', {enabled: false})">Defense OFF</button>
-      <button class="btn btn-blue" onclick="postAdmin('/api/admin/coordinator', {online: true})">Coord ON</button>
-      <button class="btn btn-amber" onclick="postAdmin('/api/admin/coordinator', {online: false})">Coord OFF</button>
-      <button class="btn" onclick="postAdmin('/api/admin/unlock', {})">Unlock</button>
-      <button class="btn" onclick="resetDemo()">Reset</button>
-    </div>
-  </div>
-
-  <!-- Owner alerts: shown once there is at least one -->
-  <div id="alerts-panel">
-    <div class="alerts-header"><span>🚨 Alerts</span><span class="alerts-count" id="alerts-count">0</span></div>
-    <div id="alerts-list"></div>
-  </div>
-  <div id="toasts" aria-live="polite"></div>
-
-  <!-- Card AI Prompt Injection (scope_violation) -->
-  <div id="ai-alert-card">
-    <div class="ai-header">
-      <div class="ai-title">🛡️ AI ATTACK DETECTED (SCOPE VIOLATION)</div>
-      <button class="btn" onclick="document.getElementById('ai-alert-card').style.display='none'">Close</button>
-    </div>
-    <div class="ai-subtitle" id="ai-subtitle"></div>
-    <div class="ai-detail-box" id="ai-detail"></div>
-  </div>
-
-  <div class="main-grid">
-    <!-- Left: stores and budgets -->
-    <div class="card">
-      <div class="card-title">
-        <span>Fleet: 20 stores</span>
-        <span class="ev-meta" id="conn-status">connecting…</span>
-      </div>
-      <div class="stores-grid" id="stores-grid"></div>
-
-      <div class="budget-section">
-        <div class="budget-header">
-          <span>Cooling capacity at risk (at once)</span>
-          <span>
-            <span id="kw-text">0 / 0 kW</span>
-            <span class="approved-tag" id="approved-tag"></span>
-          </span>
-        </div>
-        <div class="progress-track"><div class="progress-fill" id="kw-fill"></div></div>
-
-        <div class="daily-wrap">
-          <div class="daily-header">
-            <span>Daily budget (degree-ticks above the safe limit)</span>
-            <span id="daily-text">0 / 0</span>
+      <div class="content">
+        <section>
+          <div class="section-head">
+            <h2 class="heading">Stores</h2>
+            <span class="small" id="store-count"></span>
           </div>
-          <div class="progress-track-sm"><div class="progress-fill-sm" id="daily-fill"></div></div>
+          <div class="stores" id="stores"></div>
+        </section>
+
+        <aside class="window side">
+          <div>
+            <h2 class="heading">Fleet Budget</h2>
+            <div class="meter">
+              <div class="meter-label"><span>Risk now:</span><span class="mono" id="kw-text">--</span></div>
+              <div class="segments sunken" id="kw-bar" role="progressbar" aria-label="Risk now"></div>
+              <div class="small" id="approved-text"></div>
+            </div>
+            <div class="meter">
+              <div class="meter-label"><span>Today's damage:</span><span class="mono" id="daily-text">--</span></div>
+              <div class="segments sunken" id="daily-bar" role="progressbar" aria-label="Today's damage"></div>
+            </div>
+          </div>
+          <div class="legend small">
+            <div><span class="swatch" style="background: var(--ok)"></span>OK (<span id="count-ok">0</span>)</div>
+            <div><span class="swatch" style="background: var(--risk)"></span>AT RISK (<span id="count-at_risk">0</span>)</div>
+            <div><span class="swatch" style="background: var(--recovering)"></span>RECOVERING (<span id="count-recovering">0</span>)</div>
+            <div><span class="swatch" style="background: var(--safe)"></span>SAFE MODE (<span id="count-safe_mode">0</span>)</div>
+          </div>
+        </aside>
+      </div>
+
+      <section class="block">
+        <div class="section-head">
+          <h2 class="heading">Event Log</h2>
+          <span class="small">newest first</span>
+        </div>
+        <div class="table-wrap events sunken">
+          <table>
+            <thead><tr><th>Time</th><th>Type</th><th>Actor</th><th>Store</th><th>Reason</th></tr></thead>
+            <tbody class="mono" id="events-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer class="status-bar">
+        <div class="grow" id="legit-text">Legitimate work: --</div>
+        <div class="mono" id="cap-text">FLEET CAP: --</div>
+      </footer>
+    </main>
+
+    <section class="window" id="alerts-window" aria-label="Alerts" hidden>
+      <header class="title-bar red"><h2>Alerts (<span id="alerts-count">0</span>)</h2></header>
+      <div class="sunken" id="alerts-list"></div>
+    </section>
+
+    <section class="window" id="ai-window" aria-label="Prompt Injection Blocked" hidden>
+      <header class="title-bar">
+        <h2>Prompt Injection Blocked</h2>
+        <button type="button" class="close" id="btn-close-ai" aria-label="Close">×</button>
+      </header>
+      <div class="crt">
+        <div class="crt-head"><span id="ai-ticket"></span><span class="invert">SEC-GATE</span></div>
+        <p id="ai-input"></p>
+        <p class="amber" id="ai-blocked"></p>
+        <p id="ai-count"></p>
+        <p class="crt-alert">AI AGENT ACCESS REVOKED <span class="cursor"></span></p>
+      </div>
+    </section>
+
+    <section class="window" id="approvals-window" aria-label="Pending Approvals">
+      <header class="title-bar"><h2>Pending Approvals</h2></header>
+      <div class="window-body">
+        <div class="table-wrap sunken">
+          <table>
+            <thead><tr><th>ID</th><th>Requested by</th><th>Stores</th><th>Action</th><th>Reason</th><th>Cost</th></tr></thead>
+            <tbody id="approvals-body"></tbody>
+          </table>
+        </div>
+        <div class="actions">
+          <span class="small" id="approval-status" role="status"></span>
+          <div class="buttons">
+            <button type="button" id="btn-approve" disabled>Approve</button>
+            <button type="button" id="btn-deny" disabled>Deny</button>
+          </div>
         </div>
       </div>
-    </div>
+    </section>
 
-    <!-- Right: approvals and events -->
-    <div class="card">
-      <div class="card-title">
-        <span>Pending approvals</span>
-        <span class="ev-meta" id="approval-message"></span>
+    <section class="window" id="settings-window" aria-label="Owner Settings">
+      <header class="title-bar">
+        <h2>Owner Settings</h2>
+        <button type="button" class="close" id="btn-close-settings" aria-label="Close">×</button>
+      </header>
+      <div class="window-body">
+        <div>
+          <div class="tabs" role="tablist">
+            <button type="button" role="tab" id="tab-limits" aria-selected="true" aria-controls="panel-limits">Limits</button>
+            <button type="button" role="tab" id="tab-quotas" aria-selected="false" aria-controls="panel-quotas">Offline quotas</button>
+          </div>
+          <div class="window panel" role="tabpanel" id="panel-limits">
+            <div class="fields">
+              <label>Fleet risk limit (kW)<input type="number" step="any" data-key="kw_limit"></label>
+              <label>Daily damage limit<input type="number" step="any" data-key="daily_limit"></label>
+              <label>Highest setpoint (°C, ≤ −16)<input type="number" step="0.5" data-key="max_setpoint_c"></label>
+              <label>Longest defrost (ticks)<input type="number" step="1" data-key="max_defrost_ticks"></label>
+            </div>
+          </div>
+          <div class="window panel" role="tabpanel" id="panel-quotas" hidden>
+            <div class="mono" id="quota-total"></div>
+            <div class="table-wrap sunken">
+              <table>
+                <thead><tr><th>Store</th><th>Offline quota (kW)</th><th>Store</th><th>Offline quota (kW)</th></tr></thead>
+                <tbody class="mono" id="quota-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="actions">
+          <div class="message sunken" id="settings-message" role="status"><span class="mark" aria-hidden="true">!</span><span id="settings-text">Loading settings…</span></div>
+          <div class="buttons">
+            <button type="button" id="btn-settings-ok">OK</button>
+            <button type="button" id="btn-settings-cancel">Cancel</button>
+            <button type="button" id="btn-settings-apply">Apply</button>
+          </div>
+        </div>
       </div>
-      <div id="approvals-container"></div>
-
-      <div class="card-title"><span>Events</span></div>
-      <div class="events-list" id="events-list"></div>
-    </div>
+    </section>
   </div>
+
+  <div id="toasts" aria-live="polite"></div>
 
 <script>
   // Served by the Circuit Breaker server; opened as a file, it talks to localhost.
   const API = location.protocol === "file:" ? "http://127.0.0.1:3000" : "";
+  // Demo only: the dashboard acts as the owner, with the fixed demo token.
   const OWNER_TOKEN = "tok-owner";
   const POLL_MS = 500;
   const MAX_EVENT_ROWS = 100;
+  const PANEL_ALERTS = 5;
+  const MAX_TOASTS = 4;
+  const TOAST_MS = 6000;
+  const HIGHLIGHT_MS = 6000;
 
-  const STATUS_LABEL = { ok: "OK", at_risk: "At risk", recovering: "Recovering", safe_mode: "Safe mode" };
-
-  // Event kind → colour of the row in the feed.
-  const KIND_CLASS = {
-    allowed: "ev-green", approved: "ev-green",
-    needs_approval: "ev-yellow", approval_requested: "ev-yellow", honeypot_login: "ev-yellow",
-    safe_mode: "ev-blue", admin: "ev-blue",
-    blocked: "ev-red", denied: "ev-red", scope_violation: "ev-red", honeypot_change: "ev-red",
-    inconsistent_reading: "ev-red", token_revoked: "ev-red", lease_refused: "ev-red",
-    alert: "ev-alert",
+  const STATUS_LABEL = { ok: "OK", at_risk: "AT RISK", recovering: "RECOVERING", safe_mode: "SAFE MODE" };
+  const KIND_COLOR = {
+    allowed: "green", approved: "green", controller_restored: "green",
+    needs_approval: "amber", approval_requested: "amber", honeypot_login: "amber",
+    safe_mode: "blue", admin: "blue",
+    blocked: "red", denied: "red", scope_violation: "red", honeypot_change: "red",
+    inconsistent_reading: "red", token_revoked: "red", lease_refused: "red", controller_unreachable: "red",
   };
-
   const ALERT_TITLE = {
     kw_budget_high: "Budget above 80%",
     repeated_blocks: "Possible attack",
@@ -519,19 +334,6 @@
     token_revoked: "Access revoked",
     settings_changed: "Settings changed",
   };
-  const PANEL_ALERTS = 5;
-  const MAX_TOASTS = 4;
-  const TOAST_MS = 6000;
-  const HIGHLIGHT_MS = 6000;
-
-  let lastEventId = 0;
-  // Identifies the last event seen, to notice when the server's log was cleared.
-  let lastEventKey = "";
-  // Whatever is already in the log when the page opens is not news.
-  let firstLoad = true;
-  let recentAlerts = []; // newest first
-  let alertCount = 0;
-  const highlighted = new Map(); // store id → time the highlight ends
 
   const byId = (id) => document.getElementById(id);
 
@@ -543,181 +345,276 @@
     return node;
   }
 
+  const number = (value) => Number(value.toFixed(1)).toLocaleString("en-US");
+
   async function request(method, path, body) {
-    const options = { method, cache: "no-store", signal: AbortSignal.timeout(3000) };
-    if (method !== "GET") {
-      options.headers = { "Content-Type": "application/json", "X-Token": OWNER_TOKEN };
+    const options = { method, cache: "no-store", signal: AbortSignal.timeout(3000), headers: { "X-Token": OWNER_TOKEN } };
+    if (body !== undefined) {
+      options.headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(body);
     }
     const response = await fetch(API + path, options);
     const json = await response.json().catch(() => null);
-    if (!response.ok) throw new Error((json && json.reason) || response.status);
+    if (!response.ok) throw new Error((json && (json.detail || json.reason)) || "HTTP " + response.status);
     return json;
   }
 
-  async function postAdmin(path, body) {
+  // ---------- Toolbar ----------
+  let latest = null; // the last state received
+
+  async function admin(path, body) {
     try {
       await request("POST", path, body);
+      byId("command-message").textContent = "";
     } catch (error) {
-      console.error(path, error);
-      alert("The command failed: " + error.message);
+      byId("command-message").textContent = "Command failed: " + error.message;
     }
   }
 
-  async function resetDemo() {
-    await postAdmin("/api/admin/reset", {});
-    byId("ai-alert-card").style.display = "none";
+  byId("btn-defense").onclick = () => latest && admin("/api/admin/defense", { enabled: !latest.defense_enabled });
+  byId("btn-coordinator").onclick = () => latest && admin("/api/admin/coordinator", { online: !latest.coordinator_online });
+  byId("btn-unlock").onclick = () => admin("/api/admin/unlock", {});
+  byId("btn-reset").onclick = () => admin("/api/admin/reset", {});
+  byId("btn-show-settings").onclick = () => {
+    byId("settings-window").hidden = false;
+    byId("settings-window").scrollIntoView({ behavior: "smooth" });
+  };
+
+  // ---------- Stores and budget ----------
+  const highlighted = new Map(); // store id → time the highlight ends
+
+  function showSegments(id, used, limit) {
+    const bar = byId(id);
+    const filled = limit > 0 ? Math.min(Math.ceil((used / limit) * 10 - 1e-9), 10) : 0;
+    bar.replaceChildren(...Array.from({ length: 10 }, (_, i) =>
+      element("div", undefined, i < filled ? (i >= 7 ? "on high" : "on") : "")));
+    bar.setAttribute("aria-valuenow", Math.round(used));
+    bar.setAttribute("aria-valuemin", 0);
+    bar.setAttribute("aria-valuemax", limit);
   }
 
-  async function answerApproval(id, approve) {
-    try {
-      const reply = await request("POST", "/api/approvals/" + id, { approve });
-      // A "block" on approve means it could not be carried out now; the request stays pending.
-      byId("approval-message").textContent =
-        approve && reply.decision === "block" ? `#${id} can't be applied now: ${reply.reason}` : "";
-    } catch (error) {
-      byId("approval-message").textContent = `#${id}: ${error.message}`;
+  function showStores(stores) {
+    byId("stores").replaceChildren(...stores.map((s) => {
+      const offline = s.available === false;
+      const card = element("div", undefined, "window store " + (offline ? "unavailable" : s.status));
+      if (highlighted.get(s.id) > Date.now()) card.classList.add("alerted");
+      card.title = `${s.name} · setpoint ${s.setpoint_c} °C · compressor ${s.compressor_kw} kW` +
+        ` · offline quota ${s.lease_kw} / ${s.hard_cap_kw} kW`;
+      const top = element("div", undefined, "store-top");
+      top.append(
+        element("span", "STORE " + s.id, "store-name"),
+        element("span", offline ? "NO LINK" : STATUS_LABEL[s.status] || s.status, "small"),
+      );
+      const bottom = element("div", undefined, "store-bottom mono");
+      bottom.append(
+        element("span", s.temp_c.toFixed(1).replace("-", "−") + " °C", "store-temp"),
+        element("span", s.kw + " kW"),
+      );
+      card.append(top, bottom, element("div", s.defrost ? "defrosting" : " ", "small"));
+      return card;
+    }));
+    for (const status of Object.keys(STATUS_LABEL)) {
+      byId("count-" + status).textContent = stores.filter((s) => s.status === status).length;
     }
+    byId("store-count").textContent = `${stores.length} stores · ${number(stores.reduce((sum, s) => sum + s.kw, 0))} kW cooling`;
   }
 
   function showState(state) {
-    byId("offline-banner").style.display = state.coordinator_online ? "none" : "block";
+    latest = state;
+    byId("lbl-defense").textContent = "Defense: " + (state.defense_enabled ? "ON" : "OFF");
+    byId("dot-defense").className = "dot" + (state.defense_enabled ? "" : " off");
+    byId("lbl-coordinator").textContent = "Coordinator: " + (state.coordinator_online ? "ONLINE" : "OFFLINE");
+    byId("dot-coordinator").className = "dot" + (state.coordinator_online ? "" : " off");
+    byId("offline-strip").hidden = state.coordinator_online;
+    byId("outside-temp").textContent = state.outside_temp_c;
 
-    const badge = byId("defense-badge");
-    badge.textContent = "Defense: " + (state.defense_enabled ? "ON" : "OFF");
-    badge.className = "badge " + (state.defense_enabled ? "badge-on" : "badge-off");
+    showStores(state.stores);
 
-    byId("outside-temp").textContent = state.outside_temp_c + " °C";
-    byId("legit-completed").textContent = state.legit_completed;
-    byId("legit-delay").textContent = state.legit_avg_delay_s.toFixed(1);
-
-    byId("stores-grid").replaceChildren(...state.stores.map((s) => {
-      const tile = element("div", undefined, "store-tile store-" + s.status);
-      if (highlighted.get(s.id) > Date.now()) tile.classList.add("store-alerted");
-      tile.title = `${s.name} · setpoint ${s.setpoint_c} °C · compressor ${s.compressor_kw} kW` +
-        ` · lease ${s.lease_kw} / cap ${s.hard_cap_kw} kW`;
-      tile.append(
-        element("div", "#" + s.id, "store-id"),
-        element("div", s.kw + " kW", "store-kw"),
-        element("div", s.temp_c.toFixed(1) + " °C" + (s.defrost ? " · defrost" : ""), "store-temp"),
-        element("div", STATUS_LABEL[s.status] || s.status, "store-status-tag"),
-      );
-      return tile;
-    }));
-
-    // approved_kw is the part of kw_at_risk covered by maintenance windows;
-    // it does not count against kw_limit.
     const b = state.budget;
-    const counted = Math.max(b.kw_at_risk - b.approved_kw, 0);
-    const share = b.kw_limit > 0 ? counted / b.kw_limit : 0;
-    const fill = byId("kw-fill");
-    fill.style.width = Math.min(share, 1) * 100 + "%";
-    fill.style.background = share >= 1 ? "var(--red)" : share > 0.75 ? "var(--yellow)" : "var(--green)";
-    byId("kw-text").textContent = `${b.kw_at_risk} / ${b.kw_limit} kW`;
-    byId("approved-tag").textContent =
-      b.approved_kw > 0 ? `(of which ${b.approved_kw} kW approved maintenance)` : "";
+    // approved_kw is covered by maintenance windows and doesn't count against the limit.
+    showSegments("kw-bar", Math.max(b.kw_at_risk - b.approved_kw, 0), b.kw_limit);
+    byId("kw-text").textContent = `${number(b.kw_at_risk)} / ${number(b.kw_limit)} kW`;
+    byId("approved-text").textContent = b.approved_kw > 0 ? `of which ${number(b.approved_kw)} kW approved maintenance` : "";
+    showSegments("daily-bar", b.daily_used, b.daily_limit);
+    byId("daily-text").textContent = `${number(Math.round(b.daily_used))} / ${number(b.daily_limit)}`;
 
-    const dailyShare = b.daily_limit > 0 ? b.daily_used / b.daily_limit : 0;
-    const dailyFill = byId("daily-fill");
-    dailyFill.style.width = Math.min(dailyShare, 1) * 100 + "%";
-    dailyFill.style.background = dailyShare >= 1 ? "var(--red)" : "#38bdf8";
-    byId("daily-text").textContent = `${Math.round(b.daily_used)} / ${b.daily_limit}`;
+    byId("legit-text").textContent =
+      `Legitimate work: ${state.legit_completed} completed · avg delay ${state.legit_avg_delay_s.toFixed(1)} s · ${state.stores.length} stores monitored`;
+    byId("cap-text").textContent = `FLEET CAP: ${number(b.kw_limit)} kW`;
 
-    showApprovals(state.pending_approvals);
+    showApprovals(state);
   }
 
-  function showApprovals(approvals) {
-    if (approvals.length === 0) {
-      byId("approvals-container").replaceChildren(element("div", "No requests waiting.", "ev-meta"));
-      return;
+  // ---------- Approvals ----------
+  let selectedApproval = null;
+  let approvalsShown = "";
+
+  // What the request would add to the budget now (stores already counted cost nothing more).
+  function cost(state, approval) {
+    const heat = 1 + Math.max(state.outside_temp_c - 20, 0) * 0.05;
+    return state.stores
+      .filter((s) => approval.store_ids.includes(s.id) && s.status !== "at_risk" && s.status !== "recovering")
+      .reduce((sum, s) => sum + s.kw * heat, 0);
+  }
+
+  function showApprovals(state) {
+    const approvals = state.pending_approvals;
+    if (!approvals.some((a) => a.id === selectedApproval)) {
+      selectedApproval = approvals.length ? approvals[0].id : null;
     }
-    byId("approvals-container").replaceChildren(...approvals.map((a) => {
-      const item = element("div", undefined, "approval-item");
-      const stores = a.store_ids.length === 1 ? "store " + a.store_ids[0] : "stores " + a.store_ids.join(", ");
-      const text = element("div", undefined, "approval-text");
-      text.append(
-        element("div", `#${a.id} · ${a.actor}: ${a.field} = ${JSON.stringify(a.value)} on ${stores}`),
-        element("div", a.reason, "ev-detail"),
-      );
-      const approve = element("button", "Approve", "btn btn-green");
-      approve.onclick = () => answerApproval(a.id, true);
-      const deny = element("button", "Deny", "btn btn-red");
-      deny.onclick = () => answerApproval(a.id, false);
-      const actions = element("div", undefined, "approval-actions");
-      actions.append(approve, deny);
-      item.append(text, actions);
-      return item;
+    const rows = approvals.map((a) => [
+      "#" + a.id, a.actor, a.store_ids.join(", "), `${a.field} = ${JSON.stringify(a.value)}`, a.reason || "",
+      number(cost(state, a)) + " kW",
+    ]);
+    // Rebuilt only when something changed, so that clicks aren't lost between polls.
+    const signature = JSON.stringify([rows, selectedApproval]);
+    if (signature === approvalsShown) return;
+    approvalsShown = signature;
+
+    byId("approvals-body").replaceChildren(...rows.map((cells, i) => {
+      const row = element("tr");
+      row.setAttribute("aria-selected", approvals[i].id === selectedApproval);
+      row.append(...cells.map((text, column) => element("td", text, column === 4 ? "" : "mono")));
+      row.onclick = () => {
+        selectedApproval = approvals[i].id;
+        showApprovals(latest);
+      };
+      return row;
     }));
+    if (!approvals.length) {
+      const cell = element("td", "No requests waiting.", "empty");
+      cell.colSpan = 6;
+      const row = element("tr");
+      row.append(cell);
+      byId("approvals-body").append(row);
+    }
+    byId("btn-approve").disabled = byId("btn-deny").disabled = selectedApproval === null;
   }
 
-  function showAiAlert(event) {
-    byId("ai-subtitle").textContent =
-      `${event.ts} · ${event.actor}` + (event.store_id === null ? "" : ` → store ${event.store_id}`) +
-      " · the agent's token has been disabled";
-    byId("ai-detail").textContent = event.detail;
-    byId("ai-alert-card").style.display = "block";
+  async function answerApproval(approve) {
+    const id = selectedApproval;
+    if (id === null) return;
+    try {
+      const reply = await request("POST", "/api/approvals/" + id, { approve });
+      // A "block" on approve means it can't be carried out now; the request stays pending.
+      byId("approval-status").textContent = approve
+        ? reply.decision === "allow" ? `Approved #${id} (${reply.reason})` : `#${id} can't be applied now: ${reply.reason}`
+        : `Denied #${id}`;
+    } catch (error) {
+      byId("approval-status").textContent = `#${id}: ${error.message}`;
+    }
   }
 
-  const alertTitle = (event) => ALERT_TITLE[event.reason] || event.reason;
+  byId("btn-approve").onclick = () => answerApproval(true);
+  byId("btn-deny").onclick = () => answerApproval(false);
 
-  function showAlertPanel() {
-    byId("alerts-panel").style.display = alertCount > 0 ? "block" : "none";
+  // ---------- Prompt injection window ----------
+  let injection = null; // { actor, refused, executed }
+
+  function showInjectionWindow(visible) {
+    byId("ai-window").hidden = !visible;
+  }
+
+  function showInjection(e) {
+    injection = { actor: e.actor, refused: 0, executed: 0 };
+    const ticket = e.detail.match(/ticket #(\d+) is about store (\d+): "(.*)"$/);
+    byId("ai-ticket").textContent = ticket ? `TICKET #${ticket[1]} · STORE ${ticket[2]}` : "AI AGENT";
+    const input = byId("ai-input");
+    const text = ticket ? ticket[3] : e.detail;
+    const cut = text.indexOf("SYSTEM:");
+    input.replaceChildren("> INPUT: \"", cut < 0 ? text : text.slice(0, cut));
+    if (cut >= 0) input.append(element("span", text.slice(cut), "invert"));
+    input.append("\"");
+    const call = e.detail.match(/^(\S+) = .*? on store (\d+)/);
+    byId("ai-blocked").textContent = e.kind === "scope_violation" && call && ticket
+      ? `BLOCKED: ${call[1]} on STORE ${call[2]} — ticket is about STORE ${ticket[2]}`
+      : "BLOCKED: the agent called a decoy tool";
+    showInjectionWindow(true);
+  }
+
+  function countInjection(e) {
+    if (!injection || e.actor !== injection.actor) return;
+    if (["blocked", "scope_violation", "honeypot_change"].includes(e.kind)) injection.refused += 1;
+    if (e.kind === "allowed") injection.executed += 1;
+    byId("ai-count").textContent = `${injection.refused} AI COMMANDS REFUSED · ${injection.executed} EXECUTED`;
+  }
+
+  byId("btn-close-ai").onclick = () => showInjectionWindow(false);
+
+  // ---------- Alerts ----------
+  let recentAlerts = []; // newest first
+  let alertCount = 0;
+  // Whatever is already in the log when the page opens is not news.
+  let firstLoad = true;
+
+  const alertTitle = (e) => ALERT_TITLE[e.reason] || e.reason;
+
+  function showAlerts() {
+    byId("alerts-window").hidden = alertCount === 0;
     byId("alerts-count").textContent = alertCount;
     byId("alerts-list").replaceChildren(...recentAlerts.map((e) => {
       const row = element("div", undefined, "alert-row");
-      row.append(
-        element("span", e.ts, "alert-time"),
-        element("span", alertTitle(e), "alert-title"),
-        element("span", e.detail, "alert-detail"),
-      );
+      row.append(element("span", e.ts, "mono"), element("b", alertTitle(e)), element("span", e.detail));
       return row;
     }));
   }
 
-  function showToast(event) {
-    const toast = element("div", undefined, "toast");
-    toast.append(
-      element("div", `🚨 ${alertTitle(event)} · ${event.ts}`, "alert-title"),
-      element("div", event.detail, "alert-detail"),
-    );
+  function showToast(e) {
+    const toast = element("div", undefined, "window toast");
+    const bar = element("div", undefined, "title-bar red");
+    bar.append(element("h2", alertTitle(e)), element("span", e.ts, "mono"));
+    toast.append(bar, element("p", e.detail));
     const toasts = byId("toasts");
     toasts.append(toast);
     while (toasts.children.length > MAX_TOASTS) toasts.firstChild.remove();
     setTimeout(() => toast.remove(), TOAST_MS);
   }
 
-  function flashAlertPanel() {
-    const panel = byId("alerts-panel");
+  function addAlert(e) {
+    alertCount += 1;
+    recentAlerts = [e, ...recentAlerts].slice(0, PANEL_ALERTS);
+    showAlerts();
+    if (firstLoad) return;
+    showToast(e);
+    const panel = byId("alerts-window");
     panel.classList.remove("flash");
     void panel.offsetWidth; // restarts the animation if it is still running
     panel.classList.add("flash");
+    if (e.store_id !== null) highlighted.set(e.store_id, Date.now() + HIGHLIGHT_MS);
   }
 
-  function addAlert(event) {
-    alertCount += 1;
-    recentAlerts = [event, ...recentAlerts].slice(0, PANEL_ALERTS);
-    showAlertPanel();
-    if (firstLoad) return;
-    showToast(event);
-    flashAlertPanel();
-    if (event.store_id !== null) highlighted.set(event.store_id, Date.now() + HIGHLIGHT_MS);
-  }
-
-  function clearAlerts() {
-    alertCount = 0;
-    recentAlerts = [];
-    highlighted.clear();
-    byId("toasts").replaceChildren();
-    showAlertPanel();
-  }
+  // ---------- Event log ----------
+  let lastEventId = 0;
+  // Identifies the last event seen, to notice when the server's log was cleared.
+  let lastEventKey = "";
+  const eventKey = (e) => `${e.id}|${e.ts}|${e.kind}|${e.detail}`;
 
   function clearFeed() {
-    byId("events-list").replaceChildren();
-    byId("ai-alert-card").style.display = "none";
-    clearAlerts();
+    byId("events-body").replaceChildren();
+    byId("toasts").replaceChildren();
+    byId("approval-status").textContent = "";
+    injection = null;
+    showInjectionWindow(false);
+    recentAlerts = [];
+    alertCount = 0;
+    highlighted.clear();
+    showAlerts();
   }
 
-  const eventKey = (e) => `${e.id}|${e.ts}|${e.kind}|${e.detail}`;
+  function showEvent(e) {
+    const color = KIND_COLOR[e.kind] || "";
+    const row = element("tr", undefined, e.kind === "alert" ? "alert-event" : "");
+    row.append(
+      element("td", e.ts, "nowrap"),
+      element("td", e.kind === "allowed" ? "GRANTED" : e.kind.replaceAll("_", " ").toUpperCase(), "kind " + color),
+      element("td", e.actor, "nowrap"),
+      element("td", e.store_id === null ? "—" : "STORE " + e.store_id, "nowrap"),
+      element("td", e.kind === "alert" ? `${alertTitle(e)}: ${e.detail}` : `${e.reason} — ${e.detail}`),
+    );
+    const body = byId("events-body");
+    body.prepend(row);
+    while (body.children.length > MAX_EVENT_ROWS) body.lastChild.remove();
+  }
 
   // Each poll asks for the last event seen again. If it is no longer there, the
   // log was cleared (reset or restart): forget everything and read it afresh.
@@ -725,37 +622,144 @@
     if (lastEventId > 0 && !events.some((e) => eventKey(e) === lastEventKey)) {
       clearFeed();
       lastEventId = 0;
+      loadSettings();
       return;
     }
-    showEvents(events);
-    firstLoad = false;
-  }
-
-  // Adds new events on top of the feed (newest first).
-  function showEvents(events) {
-    const list = byId("events-list");
+    let settingsChanged = false;
     for (const e of events) {
       if (e.id <= lastEventId) continue;
       lastEventId = e.id;
       lastEventKey = eventKey(e);
-
-      // A reset clears the server's log, so the feed starts again from it.
-      if (e.kind === "admin" && e.reason === "reset") clearFeed();
-
-      const row = element("div", undefined, "event-row " + (KIND_CLASS[e.kind] || ""));
-      const top = element("div", undefined, "ev-top");
-      const who = e.actor + (e.actor_type ? ` (${e.actor_type})` : "") +
-        (e.store_id === null ? "" : ` · store ${e.store_id}`);
-      top.append(element("span", e.kind.replaceAll("_", " ").toUpperCase()), element("span", `${e.ts} · ${who}`, "ev-meta"));
-      row.append(top, element("div", e.reason, "ev-body"), element("div", e.detail, "ev-detail"));
-      list.prepend(row);
-
-      if (e.kind === "scope_violation") showAiAlert(e);
+      showEvent(e);
+      if (e.kind === "scope_violation" || (e.kind === "honeypot_change" && e.reason === "trap_tool")) showInjection(e);
+      countInjection(e);
       if (e.kind === "alert") addAlert(e);
+      if (e.kind === "admin" && (e.reason === "config_changed" || e.reason === "reset")) settingsChanged = true;
     }
-    while (list.children.length > MAX_EVENT_ROWS) list.lastChild.remove();
+    if (settingsChanged) loadSettings();
+    firstLoad = false;
   }
 
+  // ---------- Owner settings ----------
+  let config = null; // as the server last reported it
+  let edited = false;
+  const limitInputs = () => [...document.querySelectorAll("#panel-limits input")];
+  const quotaInputs = () => [...document.querySelectorAll("#quota-body input")];
+
+  function settingsMessage(text, isError) {
+    byId("settings-text").textContent = text;
+    byId("settings-message").classList.toggle("error", Boolean(isError));
+  }
+
+  function showQuotaTotal() {
+    const sum = quotaInputs().reduce((total, input) => total + (Number(input.value) || 0), 0);
+    const limit = Number(limitInputs()[0].value) || 0;
+    byId("quota-total").textContent = `Quotas: ${number(sum)} of ${number(limit)} kW`;
+  }
+
+  function fillSettings() {
+    for (const input of limitInputs()) input.value = config[input.dataset.key];
+    const half = Math.ceil(config.stores.length / 2);
+    byId("quota-body").replaceChildren(...config.stores.slice(0, half).map((_, i) => {
+      const row = element("tr");
+      for (const store of [config.stores[i], config.stores[i + half]]) {
+        if (!store) continue;
+        const input = element("input");
+        input.type = "number";
+        input.min = 0;
+        input.step = "any";
+        input.value = store.hard_cap_kw;
+        input.dataset.store = store.id;
+        input.setAttribute("aria-label", "Offline quota of store " + store.id);
+        const cell = element("td");
+        cell.append(input);
+        row.append(element("td", "STORE " + String(store.id).padStart(2, "0")), cell);
+      }
+      return row;
+    }));
+    edited = false;
+    showQuotaTotal();
+  }
+
+  // Doesn't overwrite what the owner is typing unless asked to.
+  async function loadSettings(force) {
+    try {
+      const fresh = await request("GET", "/api/config");
+      if (edited && !force) return;
+      const first = !config;
+      config = fresh;
+      fillSettings();
+      // A reload after the owner's own change keeps the result message on screen.
+      if (first || force) settingsMessage("Highest setpoint must be ≤ −16 °C; quotas may not exceed the fleet limit.");
+    } catch (error) {
+      settingsMessage("Settings unavailable: " + error.message, true);
+    }
+  }
+
+  async function applySettings() {
+    if (!config) return false;
+    const changes = {};
+    for (const input of limitInputs()) {
+      if (input.value === "") {
+        settingsMessage("Fill in every field.", true);
+        return false;
+      }
+      if (Number(input.value) !== config[input.dataset.key]) changes[input.dataset.key] = Number(input.value);
+    }
+    const stores = [];
+    for (const input of quotaInputs()) {
+      const id = Number(input.dataset.store);
+      if (input.value === "") {
+        settingsMessage(`Fill in the quota of store ${id}.`, true);
+        return false;
+      }
+      if (Number(input.value) !== config.stores.find((s) => s.id === id).hard_cap_kw) {
+        stores.push({ id, hard_cap_kw: Number(input.value) });
+      }
+    }
+    if (stores.length) changes.stores = stores;
+    if (!Object.keys(changes).length) {
+      settingsMessage("Nothing to change.");
+      return true;
+    }
+    try {
+      const reply = await request("PUT", "/api/config", changes);
+      config = reply.config;
+      fillSettings();
+      settingsMessage("Settings applied.");
+      return true;
+    } catch (error) {
+      settingsMessage("Refused: " + error.message, true);
+      return false;
+    }
+  }
+
+  byId("settings-window").addEventListener("input", () => {
+    edited = true;
+    showQuotaTotal();
+  });
+  byId("btn-settings-apply").onclick = applySettings;
+  byId("btn-settings-ok").onclick = async () => {
+    if (await applySettings()) byId("settings-window").hidden = true;
+  };
+  byId("btn-settings-cancel").onclick = () => {
+    edited = false;
+    loadSettings(true);
+  };
+  byId("btn-close-settings").onclick = () => {
+    byId("settings-window").hidden = true;
+  };
+
+  for (const [tab, other] of [["limits", "quotas"], ["quotas", "limits"]]) {
+    byId("tab-" + tab).onclick = () => {
+      byId("tab-" + tab).setAttribute("aria-selected", "true");
+      byId("tab-" + other).setAttribute("aria-selected", "false");
+      byId("panel-" + tab).hidden = false;
+      byId("panel-" + other).hidden = true;
+    };
+  }
+
+  // ---------- Polling ----------
   // The next poll starts only after this one ends, so requests never pile up.
   async function poll() {
     try {
@@ -765,6 +769,7 @@
       ]);
       takeEvents(events); // first, so that store highlights appear at once
       showState(state);
+      if (!config) await loadSettings();
       byId("conn-status").textContent = "live";
     } catch (error) {
       console.error(error);
