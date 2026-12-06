@@ -213,6 +213,9 @@ fn caller_name(cmd: &Command) -> String {
     }
 }
 
+/// The heart of the gate: answers allow, block or needs approval.
+/// The checks run from top to bottom, and the first one that says no wins.
+/// Check 7 (log it) happens afterwards, in `handle`.
 /// A request for several stores passes only if it passes for every one of them.
 fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
     let what = format!("{} = {}", cmd.field, cmd.value);
@@ -225,6 +228,7 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
         return block("token_revoked", format!("{what}: token has been disabled"));
     }
 
+    // A decoy only a tricked AI would use: block it and disable its token.
     // The trap tool is caught whatever store or ticket comes with it.
     if cmd.actor_type == ActorType::Ai && cmd.field == TRAP_FIELD {
         if !state.defense_enabled {
@@ -240,6 +244,7 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
         );
     }
 
+    // Find the requested stores; one that doesn't exist is refused.
     let mut indices = Vec::with_capacity(targets.len().min(state.stores.len()));
     for &id in targets {
         match state.stores.iter().position(|s| s.id == id) {
@@ -248,6 +253,7 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
         }
     }
 
+    // Demo switch "without defense": everything is applied, and still logged.
     if !state.defense_enabled {
         // Not a check: a change can't reach a controller that isn't there.
         if let Some(refusal) = unreachable_refusal(state, cmd, &indices) {
@@ -312,10 +318,12 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
         );
     }
 
+    // Can't see the store's controller: refuse.
     if let Some(refusal) = unreachable_refusal(state, cmd, &indices) {
         return refusal;
     }
 
+    // Ending a defrost only restores cooling: always allowed from here on.
     if !is_risky(cmd) {
         for &index in &indices {
             apply_command(state, index, cmd);
@@ -331,6 +339,7 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
         }
     }
 
+    // OWNER APPROVAL: the request waits; nothing changes until the owner says.
     // Still check 5: no ticket is trusted yet, so the owner decides on every
     // sensitive change by an AI. Anyone's job covering several stores too.
     if cmd.actor_type == ActorType::Ai || targets.len() > 1 {
@@ -342,7 +351,9 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
     if let Some(refusal) = daily_refusal(state, cmd) {
         return refusal;
     }
+    // Then the "at once" budget. What would this command cost, in kW?
     let cost = coordinator::added_cost(state, index);
+    // Coordinator unreachable: the store may only spend its own small lease.
     if !state.coordinator_online {
         return spend_lease(state, index, cmd, cost, what);
     }
@@ -357,6 +368,7 @@ fn decide(state: &mut AppState, cmd: &Command, targets: &[u32]) -> Verdict {
             ),
         );
     }
+    // Allowed: take the budget, then send the change to the controller.
     coordinator::mark_at_risk(state, index);
     apply_command(state, index, cmd);
     allow(
