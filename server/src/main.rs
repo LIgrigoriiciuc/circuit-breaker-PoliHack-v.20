@@ -32,11 +32,16 @@ struct Args {
     controllers: String,
 }
 
+/// Start of the gate. It prepares its memory, then does two things at once:
+/// talks to the controllers (`field::run`) and serves the web API and dashboard.
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let args = Args::parse();
+    // The gate's own memory: a copy of the stores' readings, plus what only the
+    // gate knows (budget, permissions, event log). Shared by both jobs below.
     let state: SharedState = Arc::new(Mutex::new(AppState::new()));
 
+    // Optional: also send alerts to Telegram.
     if let Some(config) = telegram::config(|name| std::env::var(name).ok()) {
         state
             .lock()
@@ -46,11 +51,13 @@ async fn main() -> std::io::Result<()> {
         println!("Alerts are also sent to Telegram");
     }
 
-    // The fridges are behind the controllers: read them, judge, write to them.
+    // Job 1, in the background. The fridges are behind the controllers: read
+    // them, judge, write to them. `writes` is the queue of allowed changes.
     let writes = state.lock().unwrap().connect_field();
     println!("Controllers at {}", args.controllers);
     tokio::spawn(field::run(state.clone(), args.controllers, writes));
 
+    // Job 2: the web server. API routes first; anything else is a file from web/.
     let routes = api::router(state).fallback_service(ServeDir::new(WEB_DIR));
     let app = api::with_cors(routes);
 

@@ -19,28 +19,36 @@ impl Service for Controllers {
     type Exception = ExceptionCode;
     type Future = future::Ready<Result<Response, ExceptionCode>>;
 
+    /// Handles ONE request, both reads and writes. `slave` is the unit ID,
+    /// which is the store number.
     fn call(&self, request: Self::Request) -> Self::Future {
         let SlaveRequest { slave, request } = request;
         let mut fleet = self.0.lock().unwrap();
         future::ready(match request {
+            // READ: settings (setpoint, defrost...).
             Request::ReadHoldingRegisters(start, count) => fleet
                 .read_holding(slave, start, count)
                 .map(Response::ReadHoldingRegisters),
+            // READ: measurements (sensor temperature, compressor power...).
             Request::ReadInputRegisters(start, count) => fleet
                 .read_input(slave, start, count)
                 .map(Response::ReadInputRegisters),
+            // WRITE: change one setting.
             Request::WriteSingleRegister(address, value) => fleet
                 .write_holding(slave, address, &[value])
                 .map(|()| Response::WriteSingleRegister(address, value)),
+            // WRITE: change several settings in a row (the gate uses this one).
             Request::WriteMultipleRegisters(start, values) => fleet
                 .write_holding(slave, start, &values)
                 .map(|()| Response::WriteMultipleRegisters(start, values.len() as u16)),
+            // Any other kind of request is refused.
             _ => Err(ExceptionCode::IllegalFunction),
         })
     }
 }
 
-/// Serves Modbus TCP until the listener fails.
+/// Serves Modbus TCP until the listener fails. It neither reads nor writes
+/// itself: it accepts connections and sends each request to `call` above.
 pub async fn serve(listener: TcpListener, fleet: Arc<Mutex<Fleet>>) -> std::io::Result<()> {
     let controllers = Controllers(fleet);
     let on_connected = |stream, address| {

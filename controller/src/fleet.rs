@@ -113,10 +113,14 @@ impl Fleet {
         }
     }
 
+    /// One tick for the whole fleet.
     pub fn tick(&mut self, rng: &mut impl Rng) {
         for unit in &mut self.units {
+            // A little random wobble, so the readings aren't perfectly smooth.
             let noise = rng.random_range(-NOISE_C..=NOISE_C);
+            // The physics of this one fridge (see the `plant` crate).
             unit.plant.step(unit.outside_c, noise);
+            // A counter the gate reads, to tell a new reading from an old one.
             unit.sample = unit.sample.wrapping_add(1);
         }
     }

@@ -71,15 +71,19 @@ impl Plant {
         self.defrost_override_ticks = once.filter(|_| on);
     }
 
-    /// Advances the equipment by one tick.
+    /// Advances the equipment by one tick: one fridge, half a second.
     pub fn step(&mut self, outside_c: f64, noise_c: f64) {
+        // How much the temperature changes, and whether the compressor runs.
         let change = if self.defrost {
+            // Defrosting: compressor off, warms up (faster when hot outside).
             self.compressor_kw = 0.0;
             DEFROST_RISE_C * (1.0 + (outside_c - 20.0).max(0.0) * HEAT_FACTOR_PER_C)
         } else if self.temp_c > self.setpoint_c {
+            // Warmer than its setting: compressor on, cools down.
             self.compressor_kw = self.kw * COMPRESSOR_SHARE;
             -COOLING_C
         } else {
+            // Cold enough: compressor off, drifts up slowly.
             self.compressor_kw = 0.0;
             DRIFT_C
         };
@@ -90,6 +94,8 @@ impl Plant {
             temp = temp.min(outside_c.max(self.temp_c));
         }
         self.temp_c = temp;
+        // The sensor normally tells the truth. A simulated attacker's fake value
+        // (`spoof_c`) replaces what it reports, not the real temperature.
         self.sensor_temp_c = self.spoof_c.unwrap_or(temp);
 
         // The controller ends a defrost by itself once its duration is up.

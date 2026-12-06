@@ -319,20 +319,28 @@ async fn deliver(state: &SharedState, link: &mut Link, write: Write) {
 
 /// The server's main loop: serves the controllers forever.
 pub async fn run(state: SharedState, address: String, mut writes: UnboundedReceiver<Write>) {
+    // The Modbus connection to the controllers.
     let mut link = Link::new(address);
     let mut interval = tokio::time::interval(Duration::from_millis(TICK_MS));
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
+        // Wait for whichever comes first: an allowed change, or the next round.
         tokio::select! {
             // Changes go out before the next read.
             biased;
             Some(write) = writes.recv() => deliver(&state, &mut link, write).await,
+            // One round, every 500 ms.
             _ = interval.tick() => {
+                // Ask all 20 controllers for their values.
                 let readings = poll(&mut link).await;
                 let mut state = state.lock().unwrap();
+                // Copy them into the gate's memory.
                 absorb(&mut state, readings);
+                // Daily limit: add up the time stores spent too warm.
                 coordinator::count_tick(&mut state);
+                // Spot impossible readings; free the kW of recovered stores.
                 coordinator::observe(&mut state);
+                // Simulated honest contractors doing routine work.
                 normal::tick(&mut state, &mut rand::rng());
             }
         }
