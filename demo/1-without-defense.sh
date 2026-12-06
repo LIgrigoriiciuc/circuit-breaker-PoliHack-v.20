@@ -9,7 +9,7 @@ pause
 
 run defense off
 run attack mass-defrost
-say "All 20 stores are defrosting: 675 kW at risk, out of 450 kW of cooling. Hot day, so each costs 1.5x."
+say "All 20 stores are defrosting: the whole fleet, 450 kW of cooling. The meter shows 675 because on a hot day each store counts 1.5x. The limit is 100."
 pause
 
 "$CB" reset >/dev/null
