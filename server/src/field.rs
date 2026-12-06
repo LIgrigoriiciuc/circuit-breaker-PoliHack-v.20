@@ -479,10 +479,10 @@ mod tests {
             absorb(&mut state, vec![(1, Ok(reading(sample, temp)))]);
             coordinator::observe(&mut state);
         }
-        assert_ne!(state.stores[0].status, Status::SafeMode);
+        assert!(!state.stores[0].sensor_distrusted);
         // The same fall within a single tick is still caught.
         absorb(&mut state, vec![(1, Ok(reading(6, -16.92)))]);
         coordinator::observe(&mut state);
-        assert_eq!(state.stores[0].status, Status::SafeMode);
+        assert!(state.stores[0].sensor_distrusted);
     }
 }

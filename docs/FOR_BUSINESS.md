@@ -29,7 +29,7 @@ Some changes also wait for the owner's approval: every sensitive change by an AI
 - A risky command costs **store size × heat factor**. The factor is 1 up to 20 °C outside and 1.5 at 30 °C, so a 10 kW store costs 15 kW on a hot day.
 - A **daily limit** also adds up how long, and by how much, stores were too warm (above -15 °C). It stops a patient attacker who takes one store at a time. It is checked when a new command arrives, so work already allowed can push the total past the limit.
 - Capacity is **released only when recovery is proven**: the temperature sensor reads safe for a while **and** the compressor has actually been running.
-- **Impossible readings are caught**, such as a temperature falling with the compressor off. The capacity stays counted and the store is locked against remote changes until the owner unlocks it; cooling is never switched off. A clever fake that imitates real cooling would pass.
+- **Impossible readings are caught**, such as a temperature falling with the compressor off. The owner is alerted and the capacity stays counted; cooling is never switched off. A clever fake that imitates real cooling would pass.
 
 ## d) When something fails
 

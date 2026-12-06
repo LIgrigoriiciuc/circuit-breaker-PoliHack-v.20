@@ -63,5 +63,6 @@ async fn main() -> std::io::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(ADDR).await?;
     println!("Circuit Breaker server listening on http://{ADDR}");
+    //listen to this port and serve the app
     axum::serve(listener, app).await
 }

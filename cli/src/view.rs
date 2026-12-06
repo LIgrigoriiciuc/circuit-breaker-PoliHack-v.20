@@ -14,7 +14,6 @@ fn status_style(status: &str) -> Style {
         "ok" => color(AnsiColor::Green),
         "at_risk" => color(AnsiColor::Red),
         "recovering" => color(AnsiColor::Yellow),
-        "safe_mode" => color(AnsiColor::Blue),
         _ => Style::new(),
     }
 }
@@ -23,7 +22,7 @@ fn kind_style(kind: &str) -> Style {
     match kind {
         "allowed" | "approved" => color(AnsiColor::Green),
         "needs_approval" | "approval_requested" | "honeypot_login" => color(AnsiColor::Yellow),
-        "admin" | "safe_mode" => color(AnsiColor::Blue),
+        "admin" => color(AnsiColor::Blue),
         _ => color(AnsiColor::Red),
     }
 }
@@ -87,11 +86,10 @@ pub fn budget_lines(state: &State) -> String {
         }
     };
     let stores = format!(
-        "Stores: {} ok, {} at risk, {} recovering, {} safe mode",
+        "Stores: {} ok, {} at risk, {} recovering",
         count("ok"),
         count("at_risk"),
         count("recovering"),
-        count("safe_mode"),
     );
     let approved = if b.approved_kw > 0.0 {
         format!(" ({:.1} approved extra)", b.approved_kw)
@@ -217,7 +215,6 @@ pub fn store_cell(s: &Store) -> String {
         "ok" => ("OK", AnsiColor::Green),
         "at_risk" => ("RISK", AnsiColor::Red),
         "recovering" => ("RECOV", AnsiColor::Yellow),
-        "safe_mode" => ("SAFE", AnsiColor::Blue),
         "lost" => ("LOST", AnsiColor::White),
         _ => ("?", AnsiColor::White),
     };

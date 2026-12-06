@@ -292,10 +292,6 @@ impl Client {
         self.admin("spoof", &body)
     }
 
-    pub fn unlock(&self) -> Result<()> {
-        self.admin("unlock", &json!({}))
-    }
-
     pub fn reset(&self) -> Result<()> {
         self.admin("reset", &json!({}))
     }

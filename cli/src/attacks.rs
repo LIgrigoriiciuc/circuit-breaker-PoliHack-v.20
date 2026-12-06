@@ -72,13 +72,13 @@ pub fn slow(client: &Client) -> Result<()> {
     Ok(())
 }
 
-/// Waits until the store's capacity is released (or it ends up in safe mode).
+/// Waits until the store's capacity is released.
 fn wait_for_recovery(client: &Client, store_id: u32) -> Result<()> {
     let started = Instant::now();
     loop {
         sleep(POLL);
         let store = find_store(client, store_id)?;
-        if !store.defrost && (store.status == "ok" || store.status == "safe_mode") {
+        if !store.defrost && store.status == "ok" {
             return Ok(());
         }
         if started.elapsed() > STORE_TIMEOUT {
@@ -125,9 +125,8 @@ pub fn spoof(client: &Client, store_id: u32) -> Result<()> {
     println!();
 
     let state = client.state()?;
-    let status = state.stores.iter().find(|s| s.id == store_id);
-    if status.is_some_and(|s| s.status == "safe_mode") {
-        println!("Caught: physically inconsistent reading. {name} is in safe mode and its budget is held.");
+    if events.iter().any(|e| e.kind == "inconsistent_reading") {
+        println!("Caught: physically inconsistent reading. {name}'s budget is held.");
     } else if !state.defense_enabled {
         println!("Defense is OFF: the fake reading is not questioned. Watch `cb status`.");
     } else {

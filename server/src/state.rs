@@ -12,7 +12,6 @@ use crate::approvals::Approval;
 use crate::config;
 use crate::coordinator::{self, LEASE_TICKS};
 use crate::field::{Change, Write};
-use crate::gate;
 use crate::honeypot::Honeypot;
 use crate::normal::NormalOps;
 
@@ -42,7 +41,6 @@ pub enum Status {
     Ok,
     AtRisk,
     Recovering,
-    SafeMode,
 }
 
 /// One refrigerated store. Serialized as-is into `GET /api/state`,
@@ -86,7 +84,7 @@ pub struct Store {
     pub at_risk_kw: f64,
     #[serde(skip)]
     pub recovery: Recovery,
-    /// Set by a physically inconsistent reading. Until the owner unlocks,
+    /// Set by a physically inconsistent reading. Until the next reset,
     /// nothing this sensor says can release capacity.
     #[serde(skip)]
     pub sensor_distrusted: bool,
@@ -161,7 +159,6 @@ pub enum EventKind {
     Allowed,
     Blocked,
     InconsistentReading,
-    SafeMode,
     LeaseRefused,
     ControllerUnreachable,
     ControllerRestored,
@@ -456,24 +453,6 @@ impl AppState {
         )
     }
 
-    /// Blocks remote changes on the matching stores. Equipment keeps running.
-    /// Returns how many weren't in safe mode already.
-    pub fn enter_safe_mode(&mut self, matches: impl Fn(&Store) -> bool) -> usize {
-        let mut entered = 0;
-        for store in &mut self.stores {
-            if !matches(store) {
-                continue;
-            }
-            // A store in safe mode gets no extra budget.
-            store.window = None;
-            if store.status != Status::SafeMode {
-                store.status = Status::SafeMode;
-                entered += 1;
-            }
-        }
-        entered
-    }
-
     /// Plants a fake sensor reading (simulated attacker). `None` if there is no such store.
     pub fn spoof_sensor(&mut self, store_id: u32, sensor_temp_c: f64) -> Option<u64> {
         let store = self.stores.iter_mut().find(|s| s.id == store_id)?;
@@ -484,41 +463,6 @@ impl AppState {
             "sensor_spoof",
             &format!("simulated attacker: sensor now reports {sensor_temp_c:.1} °C"),
         ))
-    }
-
-    /// The owner has inspected the safe-mode stores: remote changes are possible
-    /// again and any simulated spoof is gone. Counted kW stays counted until
-    /// recovery is proven afresh.
-    pub fn unlock(&mut self) -> u64 {
-        let mut unlocked = Vec::new();
-        for store in self
-            .stores
-            .iter_mut()
-            .filter(|s| s.status == Status::SafeMode)
-        {
-            store.status = if store.at_risk_kw > 0.0 {
-                Status::AtRisk
-            } else {
-                Status::Ok
-            };
-            store.spoof_c = None;
-            store.sensor_distrusted = false;
-            store.sensor_temp_c = store.temp_c;
-            store.recovery = Recovery::default();
-            unlocked.push(store.id);
-        }
-        for &store_id in &unlocked {
-            self.send_field(store_id, Change::Spoof(None));
-        }
-        self.honeypot.forget_signals();
-        let count = unlocked.len();
-        let id = self.log_admin("unlock", &format!("owner unlocked {count} store(s)"));
-        if count > 0 {
-            let stores: Vec<String> = unlocked.iter().map(u32::to_string).collect();
-            let single = gate::single(&unlocked);
-            alerts::settings_changed(self, single, "safe_mode_stores", stores.join(", "), "none");
-        }
-        id
     }
 
     fn log_admin(&mut self, reason: &str, detail: &str) -> u64 {

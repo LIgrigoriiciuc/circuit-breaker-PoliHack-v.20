@@ -23,7 +23,7 @@ The common thread: once something holds a valid way in, nothing limits **how muc
        \              |              /           (honeypot) <--- attacker
         v             v             v                  |
    +---------------------------------------+           | revoke token,
-   |  GATE: 7 checks, every command logged |<----------+ safe mode
+   |  GATE: 7 checks, every command logged |<----------+
    +---------------------------------------+
         |              |              |
         v              v              v
@@ -55,8 +55,6 @@ The gate, coordinator and honeypot are one Rust server program. The stores' cont
 | 6 | **Budget left?** Daily first, then at once (or the store's lease when offline). | `daily_budget_full`, `budget_full`, `lease_exceeded`, `lease_expired` |
 | 7 | **Log it.** Every decision becomes an event. | |
 
-A store in safe mode refuses every sensitive change (`store_in_safe_mode`).
-
 ### Sensitive-field map
 
 | Sensitive | Harmless |
@@ -75,8 +73,8 @@ A store in safe mode refuses every sensitive change (`store_in_safe_mode`).
 ### Physics-checked recovery
 - The safety line is a fixed **-15 °C** that no remote command can move.
 - Capacity is released only after 30 safe ticks (15 s) in a row, with no defrost and with the compressor having run.
-- A **physically inconsistent reading** holds the budget and puts the store in safe mode: a fall of more than 1 °C while the compressor stayed off, a fall of more than 0.5 °C in one tick, or a sensor that rises less than 1 °C over 5 ticks of defrost.
-- **Safe mode never turns equipment off.** It only blocks remote changes, until the owner unlocks.
+- A **physically inconsistent reading** raises an alert and holds the store's budget until the next reset: a fall of more than 1 °C while the compressor stayed off, a fall of more than 0.5 °C in one tick, or a sensor that rises less than 1 °C over 5 ticks of defrost.
+- Nothing the checks do ever turns equipment off.
 
 ### Leases and owner hard caps (coordinator offline)
 - Stores 2, 6, 14 and 18 have a hard cap of 25 kW; all others 0. The sum equals the 100 kW fleet limit.
@@ -89,8 +87,7 @@ A fake page for an invented controller, "FrostMaster RC-200", at `/honeypot/logi
 | Signal | Response |
 |---|---|
 | Login only | alert |
-| Login and a sensitive change | token revoked, the stores that actor reaches go to safe mode |
-| Two such changes, or one plus an inconsistent reading, within 60 s | whole fleet in safe mode |
+| Login and a sensitive change | token revoked (the owner's token never is), alert |
 
 ### AI scope check and trap tool
 - An AI command outside its ticket's store, or without a ticket, is blocked and the agent's token disabled.
@@ -99,7 +96,7 @@ A fake page for an invented controller, "FrostMaster RC-200", at `/honeypot/logi
 
 ### Approvals and maintenance windows
 - The owner approves or denies: sensitive AI changes, and any sensitive change covering two or more stores. Ending a defrost never waits.
-- A single-store approval bypasses no budget and no safe mode.
+- A single-store approval bypasses no budget.
 - An approved multi-store job opens a 3-minute **maintenance window**: its kW is extra budget on top of the limit and its warmth is not counted against the day. Nobody but the owner can add risky changes to those stores meanwhile.
 
 ## Run it
@@ -134,7 +131,7 @@ The server listens on all network interfaces and uses fixed demo tokens. Run it 
 | `cb hacked-coordinator` | huge lease offered to a gate (`--store`, `--kw`) |
 | `cb defense on\|off` | with or without Circuit Breaker |
 | `cb normal on\|off` | background legitimate work (on by default) |
-| `cb heat <celsius>`, `cb unlock`, `cb reset` | weather, owner unlock, fresh start |
+| `cb heat <celsius>`, `cb reset` | weather, fresh start |
 | `cb config show`, `cb config set <key> <value>` | owner's limits: both budgets, setpoint and defrost limits, hard caps |
 
 ## The controllers
@@ -213,7 +210,7 @@ Stopped by the daily budget after **5 stores** in 140 runs, 4 in 57, 6 in 2 and 
 |---|---|---|
 | **Digital** | stolen login, mass command, network partition, hacked coordinator | token and reach checks, sensitive-field map, owner limits, at-once budget, leases and hard caps, honeypot, event log |
 | **AI** | injected instructions, agent acting beyond its job | scope check, trap tool, token disabling, owner approval for every risky AI change |
-| **Physical** | spoiled stock, faked sensor, hot weather | fixed safety line, hot-day weighting, daily degree-tick budget, physics-checked recovery, inconsistent-reading detection, safe mode that never switches cooling off |
+| **Physical** | spoiled stock, faked sensor, hot weather | fixed safety line, hot-day weighting, daily degree-tick budget, physics-checked recovery, inconsistent-reading detection, nothing that ever switches cooling off |
 
 ## Known limits
 

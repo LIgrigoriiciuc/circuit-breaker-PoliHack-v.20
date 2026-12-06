@@ -9,9 +9,5 @@ say "You can open it too: http://localhost:3000/honeypot/login"
 pause
 
 run honeypot
-say "The stolen password was used on the trap: that login is disabled, and only the stores it could reach are locked."
-say "Other contractors keep working."
-pause
-
-run unlock
-say "Unlock frees the stores. The disabled login stays disabled until a reset."
+say "The stolen password was used on the trap: that login is disabled and the owner is alerted."
+say "Other contractors keep working. The disabled login stays disabled until a reset."

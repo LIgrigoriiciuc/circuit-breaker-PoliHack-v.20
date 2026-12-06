@@ -63,7 +63,6 @@
     .store.ok { background: var(--ok); }
     .store.at_risk { background: var(--risk); }
     .store.recovering { background: var(--recovering); color: #000; }
-    .store.safe_mode { background: var(--safe); }
     .store.unavailable { background: var(--dark); }
     .store.alerted { outline: 3px solid #fff; outline-offset: 1px; box-shadow: 0 0 14px 4px var(--risk); }
     .store-top { display: flex; justify-content: space-between; gap: 4px; margin-bottom: 4px; }
@@ -161,7 +160,6 @@
       <div class="toolbar">
         <button type="button" id="btn-defense"><span class="dot" id="dot-defense"></span><span id="lbl-defense">Defense: …</span></button>
         <button type="button" id="btn-coordinator"><span class="dot" id="dot-coordinator"></span><span id="lbl-coordinator">Coordinator: …</span></button>
-        <button type="button" id="btn-unlock">Unlock</button>
         <button type="button" id="btn-reset">Reset</button>
         <button type="button" id="btn-show-settings">Settings</button>
         <span class="spacer"></span>
@@ -192,7 +190,6 @@
             <div><span class="swatch" style="background: var(--ok)"></span>OK (<span id="count-ok">0</span>)</div>
             <div><span class="swatch" style="background: var(--risk)"></span>AT RISK (<span id="count-at_risk">0</span>)</div>
             <div><span class="swatch" style="background: var(--recovering)"></span>RECOVERING (<span id="count-recovering">0</span>)</div>
-            <div><span class="swatch" style="background: var(--safe)"></span>SAFE MODE (<span id="count-safe_mode">0</span>)</div>
           </div>
         </aside>
       </div>
@@ -295,11 +292,11 @@
   const TOAST_MS = 6000;
   const HIGHLIGHT_MS = 6000;
 
-  const STATUS_LABEL = { ok: "OK", at_risk: "AT RISK", recovering: "RECOVERING", safe_mode: "SAFE MODE" };
+  const STATUS_LABEL = { ok: "OK", at_risk: "AT RISK", recovering: "RECOVERING" };
   const KIND_COLOR = {
     allowed: "green", approved: "green", controller_restored: "green",
     needs_approval: "amber", approval_requested: "amber", honeypot_login: "amber",
-    safe_mode: "blue", admin: "blue",
+    admin: "blue",
     blocked: "red", denied: "red", scope_violation: "red", honeypot_change: "red",
     inconsistent_reading: "red", token_revoked: "red", lease_refused: "red", controller_unreachable: "red",
   };
@@ -351,7 +348,6 @@
 
   byId("btn-defense").onclick = () => latest && admin("/api/admin/defense", { enabled: !latest.defense_enabled });
   byId("btn-coordinator").onclick = () => latest && admin("/api/admin/coordinator", { online: !latest.coordinator_online });
-  byId("btn-unlock").onclick = () => admin("/api/admin/unlock", {});
   byId("btn-reset").onclick = () => admin("/api/admin/reset", {});
   byId("btn-show-settings").onclick = () => {
     byId("settings-window").hidden = false;

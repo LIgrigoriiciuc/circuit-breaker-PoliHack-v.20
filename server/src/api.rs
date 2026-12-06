@@ -38,7 +38,6 @@ pub fn router(state: SharedState) -> Router {
         .route("/hacked_coordinator", post(post_hacked_coordinator))
         .route("/spoof", post(post_spoof))
         .route("/outside_temp", post(post_outside_temp))
-        .route("/unlock", post(post_unlock))
         .route("/reset", post(post_reset))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_owner));
 
@@ -348,11 +347,6 @@ pub async fn post_spoof(
     }
 }
 
-/// `POST /api/admin/unlock`
-pub async fn post_unlock(State(state): State<SharedState>) -> Json<AdminResponse> {
-    AdminResponse::ok(state.lock().unwrap().unlock())
-}
-
 /// `POST /api/admin/reset`
 pub async fn post_reset(State(state): State<SharedState>) -> Json<AdminResponse> {
     AdminResponse::ok(state.lock().unwrap().reset())
@@ -467,7 +461,6 @@ mod tests {
             "hacked_coordinator",
             "spoof",
             "outside_temp",
-            "unlock",
             "reset",
         ] {
             let path = format!("/api/admin/{path}");

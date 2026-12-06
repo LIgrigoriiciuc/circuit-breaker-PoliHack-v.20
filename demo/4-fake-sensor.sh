@@ -8,8 +8,4 @@ say "The attacker defrosts store 1, then fakes a sensor that says '-18 degrees, 
 pause
 
 run attack spoof --store 1
-say "A real store can't cool that fast with the compressor off. Physically impossible: store 1 goes to safe mode and keeps its budget."
-say "Safe mode doesn't turn anything off. It only blocks remote changes."
-pause
-
-run unlock
+say "A real store can't cool that fast with the compressor off. Physically impossible: the alarm goes off and store 1 keeps its budget."
